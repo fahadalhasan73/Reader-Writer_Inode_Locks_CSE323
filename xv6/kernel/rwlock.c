@@ -7,7 +7,7 @@
 #include "param.h"
 #include "proc.h"
 
-// Caller must hold lock->lk.
+// Caller holds lock->lk.
 static void
 checkrwlock(struct rwlock *lock)
 {
@@ -30,6 +30,7 @@ checkrwlock(struct rwlock *lock)
   if (!lock->writer && lock->writer_pid != 0)
     panic("rwlock: stale owner");
 
+  // FIFO writer accounting.
   if ((uint)lock->waiting_writers +
       (uint)lock->writer !=
       lock->next_ticket - lock->serving_ticket)
@@ -49,13 +50,16 @@ checkrwlock(struct rwlock *lock)
 
   if (lock->reader_quota >
       (uint)lock->waiting_readers)
-    panic("rwlock: quota exceeds waiters");
+    panic("rwlock: invalid quota");
 
   if (lock->reader_phase && lock->writer)
-    panic("rwlock: writer during phase");
+    panic("rwlock: phase overlap");
+
+  if (lock->writer_streak > RW_WRITER_BURST_MAX)
+    panic("rwlock: writer streak");
 }
 
-// Caller must hold lock->lk.
+// Caller holds lock->lk.
 static void
 close_reader_phase(struct rwlock *lock)
 {
@@ -63,7 +67,7 @@ close_reader_phase(struct rwlock *lock)
   lock->reader_quota = 0;
 }
 
-// Caller must hold lock->lk.
+// Caller holds lock->lk.
 static void
 open_reader_phase(struct rwlock *lock)
 {
@@ -72,11 +76,14 @@ open_reader_phase(struct rwlock *lock)
     return;
   }
 
-  // Snapshot the waiting readers.
-  // Only tickets below cutoff belong to this phase.
+  // Snapshot the readers already waiting.
+  // Readers arriving later cannot join this cohort.
   lock->reader_cutoff = lock->next_reader_ticket;
-  lock->reader_quota = lock->waiting_readers;
+  lock->reader_quota = (uint)lock->waiting_readers;
   lock->reader_phase = 1;
+
+  // A reader turn resets the writer burst.
+  lock->writer_streak = 0;
 }
 
 void
@@ -97,8 +104,9 @@ initrwlock(struct rwlock *lock, char *name)
   lock->next_reader_ticket = 0;
   lock->reader_cutoff = 0;
   lock->reader_quota = 0;
-
   lock->reader_phase = 0;
+
+  lock->writer_streak = 0;
 
   lock->name = name;
 }
@@ -108,33 +116,33 @@ acquireread(struct rwlock *lock)
 {
   acquire(&lock->lk);
 
-  // Uncontended reader fast path.
+  // Fast path: uncontended shared access.
   if (!lock->writer &&
       lock->waiting_writers == 0 &&
       lock->waiting_readers == 0 &&
       !lock->reader_phase) {
 
     lock->readers++;
+    lock->writer_streak = 0;
 
     checkrwlock(lock);
     release(&lock->lk);
     return;
   }
 
+  // Join the waiting-reader queue.
   uint my_ticket = lock->next_reader_ticket++;
   lock->waiting_readers++;
 
   checkrwlock(lock);
 
   for (;;) {
-    // This reader belongs to the current cohort
-    // if it was waiting when the phase opened.
+    // Signed modular comparison is valid provided
+    // fewer than 2^31 reader tickets are outstanding.
     int in_phase =
         lock->reader_phase &&
         (int)(my_ticket - lock->reader_cutoff) < 0;
 
-    // Readers may enter normally when no writer
-    // is active or waiting and no phase is open.
     int normal_admission =
         !lock->writer &&
         lock->waiting_writers == 0 &&
@@ -154,11 +162,11 @@ acquireread(struct rwlock *lock)
 
         if (lock->reader_quota == 0)
           close_reader_phase(lock);
+      } else {
+        lock->writer_streak = 0;
       }
 
       checkrwlock(lock);
-
-      wakeup(lock);
       release(&lock->lk);
       return;
     }
@@ -184,6 +192,7 @@ releaseread(struct rwlock *lock)
 
   checkrwlock(lock);
 
+  // The final reader may release a waiting writer.
   if (lock->readers == 0)
     wakeup(lock);
 
@@ -195,6 +204,7 @@ acquirewrite(struct rwlock *lock)
 {
   acquire(&lock->lk);
 
+  // FIFO writer ticket.
   uint my_ticket = lock->next_ticket++;
   lock->waiting_writers++;
 
@@ -221,7 +231,6 @@ acquirewrite(struct rwlock *lock)
   lock->writer_pid = myproc()->pid;
 
   checkrwlock(lock);
-
   release(&lock->lk);
 }
 
@@ -239,11 +248,24 @@ releasewrite(struct rwlock *lock)
 
   lock->serving_ticket++;
 
-  // Alternate to a reader phase if readers wait.
-  if (lock->waiting_readers > 0)
+  // Count consecutive writers during contention.
+  if (lock->writer_streak < RW_WRITER_BURST_MAX)
+    lock->writer_streak++;
+
+  if (lock->waiting_readers > 0 &&
+      (lock->waiting_writers == 0 ||
+       lock->writer_streak >= RW_WRITER_BURST_MAX)) {
+
+    // Readers receive a cohort turn.
     open_reader_phase(lock);
-  else
+
+  } else {
+    // Continue FIFO writer scheduling.
     close_reader_phase(lock);
+
+    if (lock->waiting_readers == 0)
+      lock->writer_streak = 0;
+  }
 
   checkrwlock(lock);
 
@@ -262,6 +284,5 @@ holdingwrite(struct rwlock *lock)
       lock->writer_pid == myproc()->pid;
 
   release(&lock->lk);
-
   return r;
 }

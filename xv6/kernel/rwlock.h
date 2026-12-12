@@ -4,14 +4,17 @@
 
 #include "spinlock.h"
 
-// Policy 03: Phase-Alternating Reader-Writer Lock.
+// Policy 04: Adaptive Writer-Aware Scheduling.
 //
-// Writers are served using FIFO tickets.
-// Waiting readers are admitted as a cohort when
-// a writer releases the lock.
+// FIFO writer ordering.
+// Reader cohorts are admitted periodically.
+// At most RW_WRITER_BURST_MAX consecutive writers
+// run while readers are waiting.
 //
-// New readers cannot join an already opened cohort
-// while writers are waiting.
+// Reader tickets identify cohort membership;
+// they do not serialize admission.
+
+#define RW_WRITER_BURST_MAX 2
 
 struct rwlock {
   struct spinlock lk;
@@ -25,17 +28,18 @@ struct rwlock {
   int waiting_readers;
   int waiting_writers;
 
-  // FIFO writer tickets.
+  // FIFO writer queue.
   uint next_ticket;
   uint serving_ticket;
 
-  // Reader cohort tickets.
+  // Reader cohort membership.
   uint next_reader_ticket;
   uint reader_cutoff;
   uint reader_quota;
-
-  // Whether a reader cohort is open.
   int reader_phase;
+
+  // Adaptive scheduling state.
+  uint writer_streak;
 
   char *name;
 };
@@ -47,4 +51,4 @@ void acquirewrite(struct rwlock *lock);
 void releasewrite(struct rwlock *lock);
 int holdingwrite(struct rwlock *lock);
 
-#endif // RWLOCK_H
+#endif
