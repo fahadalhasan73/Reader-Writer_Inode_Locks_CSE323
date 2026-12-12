@@ -1,3 +1,4 @@
+
 #include "types.h"
 #include "riscv.h"
 #include "rwlock.h"
@@ -6,7 +7,40 @@
 #include "param.h"
 #include "proc.h"
 
+// Verify reader-writer lock invariants.
+// Caller must hold lock->lk.
+static void
+checkrwlock(struct rwlock *lock)
+{
+  if (lock->readers < 0)
+    panic("rwlock: negative readers");
 
+  if (lock->writer != 0 && lock->writer != 1)
+    panic("rwlock: invalid writer state");
+
+  if (lock->writer && lock->readers != 0)
+    panic("rwlock: reader writer overlap");
+
+  if (lock->waiting_writers < 0)
+    panic("rwlock: negative waiting writers");
+
+  // A writer must have a valid owner.
+  if (lock->writer && lock->writer_pid <= 0)
+    panic("rwlock: invalid writer owner");
+
+  // An inactive writer must not retain ownership.
+  if (!lock->writer && lock->writer_pid != 0)
+    panic("rwlock: stale writer owner");
+
+  // Outstanding tickets must match the number of
+  // waiting writers plus any active writer.
+  if ((uint)lock->waiting_writers +
+      (uint)lock->writer !=
+      lock->next_ticket - lock->serving_ticket)
+    panic("rwlock: ticket count mismatch");
+}
+
+// Initialize the reader-writer lock.
 void
 initrwlock(struct rwlock *lock, char *name)
 {
@@ -16,11 +50,18 @@ initrwlock(struct rwlock *lock, char *name)
   lock->writer = 0;
   lock->writer_pid = 0;
   lock->waiting_writers = 0;
+
   lock->next_ticket = 0;
   lock->serving_ticket = 0;
+
   lock->name = name;
 }
 
+// Acquire shared read access.
+// Multiple readers may hold the lock simultaneously.
+//
+// Writer preference:
+// New readers wait if any writer is waiting.
 void
 acquireread(struct rwlock *lock)
 {
@@ -29,22 +70,30 @@ acquireread(struct rwlock *lock)
   while (lock->writer || lock->waiting_writers > 0) {
     sleep_prepare(lock);
     release(&lock->lk);
+
     sleep();
+
     acquire(&lock->lk);
   }
 
   lock->readers++;
 
-int active_readers = lock->readers;
+  // Verify invariants after acquiring read access.
+  checkrwlock(lock);
 
-release(&lock->lk);
+  int active_readers = lock->readers;
 
-if (active_readers > 1) {
-  printk("[RWLOCK] Concurrent readers: %d\n", active_readers);
+  release(&lock->lk);
+
+  // Diagnostic output for correctness testing.
+  // Disable this before performance benchmarking.
+  if (active_readers > 1) {
+    printk("[RWLOCK] Concurrent readers: %d\n",
+           active_readers);
+  }
 }
 
-}
-
+// Release shared read access.
 void
 releaseread(struct rwlock *lock)
 {
@@ -55,13 +104,20 @@ releaseread(struct rwlock *lock)
 
   lock->readers--;
 
+  // Verify invariants after releasing read access.
+  checkrwlock(lock);
+
+  // Wake waiting writers when the final reader exits.
   if (lock->readers == 0)
     wakeup(lock);
 
   release(&lock->lk);
 }
 
-
+// Acquire exclusive write access.
+//
+// Writers receive FIFO tickets.
+// Readers cannot enter while writers are waiting.
 void
 acquirewrite(struct rwlock *lock)
 {
@@ -71,25 +127,41 @@ acquirewrite(struct rwlock *lock)
   uint my_ticket = lock->next_ticket++;
   lock->waiting_writers++;
 
-  // Wait until it is our turn and the lock is free.
+  // Verify the updated waiting-writer state.
+  checkrwlock(lock);
+
+  // Wait until:
+  // 1. No writer is active.
+  // 2. No readers are active.
+  // 3. This writer's ticket is being served.
   while (lock->writer ||
          lock->readers > 0 ||
          my_ticket != lock->serving_ticket) {
+
     sleep_prepare(lock);
     release(&lock->lk);
+
     sleep();
+
     acquire(&lock->lk);
   }
-    if (lock->writer || lock->readers != 0){
-        panic("rwlock: writer overlap");}
+
+  // Defensive check for exclusive access.
+  if (lock->writer || lock->readers != 0)
+    panic("rwlock: writer overlap");
+
   lock->waiting_writers--;
+
   lock->writer = 1;
   lock->writer_pid = myproc()->pid;
+
+  // Verify invariants after acquiring write access.
+  checkrwlock(lock);
 
   release(&lock->lk);
 }
 
-
+// Release exclusive write access.
 void
 releasewrite(struct rwlock *lock)
 {
@@ -106,6 +178,9 @@ releasewrite(struct rwlock *lock)
 
   // Allow the next writer in FIFO order to proceed.
   lock->serving_ticket++;
+
+  // Verify invariants after releasing write access.
+  checkrwlock(lock);
 
   // Wake waiting readers and writers.
   wakeup(lock);
