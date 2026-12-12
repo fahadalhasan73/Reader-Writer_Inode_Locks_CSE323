@@ -1,0 +1,50 @@
+Script started on 2026-12-12 22:34:32+06:00 [COMMAND="make qemu" TERM="xterm-256color" TTY="/dev/pts/6" COLUMNS="115" LINES="50"]
+qemu-system-riscv64 -machine virt -bios none -kernel kernel/kernel -m 128M -smp 3 -nographic -global virtio-mmio.force-legacy=false -drive file=fs.img,if=none,format=raw,id=x0 -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+
+xv6 kernel is booting
+
+hart 2 starting
+hart 1 starting
+init: starting sh
+$ rwbench
+BENCH_BEGIN
+BENCH,read_1,1,0,4000,122,0,0
+BENCH,read_2,2,0,8000,249,0,0
+BENCH,read_4,4,0,16000,471,0,0
+BENCH,read_8,8,0,32000,948,0,0
+BENCH,write_1,0,1,1200,214,0,1
+BENCH,write_2,0,2,2400,106,0,3
+BENCH,write_4,0,4,4800,267,0,39
+BENCH,mixed_2r1w,2,1,5400,263,0,15
+BENCH,mixed_4r2w,4,2,10800,342,0,107
+BENCH,mixed_6r2w,6,2,14400,433,0,237
+BENCH_END
+$ rebench      wbench
+BENCH_BEGIN
+BENCH,read_1,1,0,4000,127,0,0
+BENCH,read_2,2,0,8000,244,0,0
+BENCH,read_4,4,0,16000,479,0,0
+BENCH,read_8,8,0,32000,1001,0,0
+BENCH,write_1,0,1,1200,205,0,1
+BENCH,write_2,0,2,2400,88,0,7
+BENCH,write_4,0,4,4800,156,0,33
+BENCH,mixed_2r1w,2,1,5400,168,0,13
+BENCH,mixed_4r2w,4,2,10800,371,0,109
+BENCH,mixed_6r2w,6,2,14400,502,0,217
+BENCH_END
+$ rwbench
+BENCH_BEGIN
+BENCH,read_1,1,0,4000,115,0,0
+BENCH,read_2,2,0,8000,233,0,0
+BENCH,read_4,4,0,16000,562,0,0
+BENCH,read_8,8,0,32000,1069,0,0
+BENCH,write_1,0,1,1200,225,0,1
+BENCH,write_2,0,2,2400,128,0,14
+BENCH,write_4,0,4,4800,307,0,40
+BENCH,mixed_2r1w,2,1,5400,445,0,26
+BENCH,mixed_4r2w,4,2,10800,472,0,76
+BENCH,mixed_6r2w,6,2,14400,683,0,224
+BENCH_END
+$ QEMU: Terminated
+
+Script done on 2026-12-12 23:09:02+06:00 [COMMAND_EXIT_CODE="0"]
