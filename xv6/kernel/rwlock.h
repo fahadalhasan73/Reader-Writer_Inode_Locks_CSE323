@@ -4,12 +4,14 @@
 
 #include "spinlock.h"
 
-// Policy 02: Bounded Reader-Writer Batching.
+// Policy 03: Phase-Alternating Reader-Writer Lock.
 //
-// Writers use FIFO tickets.
-// Waiting readers use FIFO tickets.
-// A reader batch admits at most RW_READER_BATCH_MAX
-// waiting readers between successive writers.
+// Writers are served using FIFO tickets.
+// Waiting readers are admitted as a cohort when
+// a writer releases the lock.
+//
+// New readers cannot join an already opened cohort
+// while writers are waiting.
 
 struct rwlock {
   struct spinlock lk;
@@ -27,13 +29,13 @@ struct rwlock {
   uint next_ticket;
   uint serving_ticket;
 
-  // FIFO waiting-reader tickets.
+  // Reader cohort tickets.
   uint next_reader_ticket;
-  uint serving_reader_ticket;
-
-  // Bounded reader batch.
-  int reader_phase;
+  uint reader_cutoff;
   uint reader_quota;
+
+  // Whether a reader cohort is open.
+  int reader_phase;
 
   char *name;
 };

@@ -7,9 +7,6 @@
 #include "param.h"
 #include "proc.h"
 
-#define RW_READER_BATCH_MAX 8
-
-// Verify lock invariants.
 // Caller must hold lock->lk.
 static void
 checkrwlock(struct rwlock *lock)
@@ -33,24 +30,14 @@ checkrwlock(struct rwlock *lock)
   if (!lock->writer && lock->writer_pid != 0)
     panic("rwlock: stale owner");
 
-  // Writer ticket accounting.
   if ((uint)lock->waiting_writers +
       (uint)lock->writer !=
       lock->next_ticket - lock->serving_ticket)
     panic("rwlock: writer tickets");
 
-  // Waiting-reader ticket accounting.
-  if ((uint)lock->waiting_readers !=
-      lock->next_reader_ticket -
-      lock->serving_reader_ticket)
-    panic("rwlock: reader tickets");
-
   if (lock->reader_phase != 0 &&
       lock->reader_phase != 1)
     panic("rwlock: invalid phase");
-
-  if (lock->reader_quota > RW_READER_BATCH_MAX)
-    panic("rwlock: invalid quota");
 
   if (!lock->reader_phase &&
       lock->reader_quota != 0)
@@ -60,17 +47,15 @@ checkrwlock(struct rwlock *lock)
       lock->reader_quota == 0)
     panic("rwlock: empty phase");
 
-  if (lock->reader_phase &&
-      lock->waiting_readers <
-      (int)lock->reader_quota)
+  if (lock->reader_quota >
+      (uint)lock->waiting_readers)
     panic("rwlock: quota exceeds waiters");
 
   if (lock->reader_phase && lock->writer)
     panic("rwlock: writer during phase");
 }
 
-// Close the current reader batch.
-// Caller holds lock->lk.
+// Caller must hold lock->lk.
 static void
 close_reader_phase(struct rwlock *lock)
 {
@@ -78,8 +63,7 @@ close_reader_phase(struct rwlock *lock)
   lock->reader_quota = 0;
 }
 
-// Open a bounded batch of waiting readers.
-// Caller holds lock->lk.
+// Caller must hold lock->lk.
 static void
 open_reader_phase(struct rwlock *lock)
 {
@@ -88,16 +72,13 @@ open_reader_phase(struct rwlock *lock)
     return;
   }
 
+  // Snapshot the waiting readers.
+  // Only tickets below cutoff belong to this phase.
+  lock->reader_cutoff = lock->next_reader_ticket;
+  lock->reader_quota = lock->waiting_readers;
   lock->reader_phase = 1;
-
-  lock->reader_quota =
-      (uint)lock->waiting_readers;
-
-  if (lock->reader_quota > RW_READER_BATCH_MAX)
-    lock->reader_quota = RW_READER_BATCH_MAX;
 }
 
-// Initialize the lock.
 void
 initrwlock(struct rwlock *lock, char *name)
 {
@@ -114,23 +95,20 @@ initrwlock(struct rwlock *lock, char *name)
   lock->serving_ticket = 0;
 
   lock->next_reader_ticket = 0;
-  lock->serving_reader_ticket = 0;
+  lock->reader_cutoff = 0;
+  lock->reader_quota = 0;
 
   lock->reader_phase = 0;
-  lock->reader_quota = 0;
 
   lock->name = name;
 }
 
-// Acquire shared read access.
 void
 acquireread(struct rwlock *lock)
 {
   acquire(&lock->lk);
 
-  // Fast path:
-  // No writer active or waiting, and no queued readers
-  // that must be served first.
+  // Uncontended reader fast path.
   if (!lock->writer &&
       lock->waiting_writers == 0 &&
       lock->waiting_readers == 0 &&
@@ -143,38 +121,35 @@ acquireread(struct rwlock *lock)
     return;
   }
 
-  // Join the FIFO waiting-reader queue.
   uint my_ticket = lock->next_reader_ticket++;
   lock->waiting_readers++;
 
   checkrwlock(lock);
 
   for (;;) {
-    // Only the oldest waiting reader can claim
-    // the next reader admission slot.
-    int my_turn =
-        (my_ticket == lock->serving_reader_ticket);
+    // This reader belongs to the current cohort
+    // if it was waiting when the phase opened.
+    int in_phase =
+        lock->reader_phase &&
+        (int)(my_ticket - lock->reader_cutoff) < 0;
 
-    // Normal admission when no writers are waiting.
+    // Readers may enter normally when no writer
+    // is active or waiting and no phase is open.
     int normal_admission =
         !lock->writer &&
         lock->waiting_writers == 0 &&
         !lock->reader_phase;
 
-    // Admission through an existing bounded batch.
-    int batch_admission =
-        !lock->writer &&
-        lock->reader_phase &&
-        lock->reader_quota > 0;
-
-    if (my_turn &&
-        (normal_admission || batch_admission)) {
+    if (!lock->writer &&
+        (in_phase || normal_admission)) {
 
       lock->waiting_readers--;
-      lock->serving_reader_ticket++;
       lock->readers++;
 
-      if (batch_admission) {
+      if (in_phase) {
+        if (lock->reader_quota == 0)
+          panic("rwlock: phase quota");
+
         lock->reader_quota--;
 
         if (lock->reader_quota == 0)
@@ -183,10 +158,7 @@ acquireread(struct rwlock *lock)
 
       checkrwlock(lock);
 
-      // The next queued reader or writer may now
-      // be eligible to proceed.
       wakeup(lock);
-
       release(&lock->lk);
       return;
     }
@@ -200,7 +172,6 @@ acquireread(struct rwlock *lock)
   }
 }
 
-// Release shared read access.
 void
 releaseread(struct rwlock *lock)
 {
@@ -213,21 +184,17 @@ releaseread(struct rwlock *lock)
 
   checkrwlock(lock);
 
-  // The last reader allows an eligible writer
-  // or another waiting reader to proceed.
   if (lock->readers == 0)
     wakeup(lock);
 
   release(&lock->lk);
 }
 
-// Acquire exclusive write access.
 void
 acquirewrite(struct rwlock *lock)
 {
   acquire(&lock->lk);
 
-  // FIFO writer ticket.
   uint my_ticket = lock->next_ticket++;
   lock->waiting_writers++;
 
@@ -250,7 +217,6 @@ acquirewrite(struct rwlock *lock)
     panic("rwlock: writer overlap");
 
   lock->waiting_writers--;
-
   lock->writer = 1;
   lock->writer_pid = myproc()->pid;
 
@@ -259,7 +225,6 @@ acquirewrite(struct rwlock *lock)
   release(&lock->lk);
 }
 
-// Release exclusive write access.
 void
 releasewrite(struct rwlock *lock)
 {
@@ -272,11 +237,9 @@ releasewrite(struct rwlock *lock)
   lock->writer = 0;
   lock->writer_pid = 0;
 
-  // Advance FIFO writer queue.
   lock->serving_ticket++;
 
-  // Give a bounded group of waiting readers
-  // an opportunity before the next writer.
+  // Alternate to a reader phase if readers wait.
   if (lock->waiting_readers > 0)
     open_reader_phase(lock);
   else
@@ -285,11 +248,9 @@ releasewrite(struct rwlock *lock)
   checkrwlock(lock);
 
   wakeup(lock);
-
   release(&lock->lk);
 }
 
-// Check exclusive ownership.
 int
 holdingwrite(struct rwlock *lock)
 {
