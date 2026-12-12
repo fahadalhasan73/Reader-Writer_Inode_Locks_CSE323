@@ -1,18 +1,41 @@
+
 #ifndef RWLOCK_H
 #define RWLOCK_H
 
 #include "spinlock.h"
 
-// Reader-writer lock with writer preference.
+// Policy 02: Bounded Reader-Writer Batching.
+//
+// Writers use FIFO tickets.
+// Waiting readers use FIFO tickets.
+// A reader batch admits at most RW_READER_BATCH_MAX
+// waiting readers between successive writers.
+
 struct rwlock {
-  struct spinlock lk;  // Protects internal lock state
-  int readers;         // Number of active readers
-  int writer;          // 1 if a writer holds the lock
-  int writer_pid;      // PID of the process holding the writer lock
-  int waiting_writers; // Number of writers waiting
-  uint next_ticket;    // Ticket assigned to the next arriving writer
-  uint serving_ticket; // Ticket of the writer whose turn it is
-  char *name;          // Lock name for identification
+  struct spinlock lk;
+
+  // Active ownership.
+  int readers;
+  int writer;
+  int writer_pid;
+
+  // Waiting processes.
+  int waiting_readers;
+  int waiting_writers;
+
+  // FIFO writer tickets.
+  uint next_ticket;
+  uint serving_ticket;
+
+  // FIFO waiting-reader tickets.
+  uint next_reader_ticket;
+  uint serving_reader_ticket;
+
+  // Bounded reader batch.
+  int reader_phase;
+  uint reader_quota;
+
+  char *name;
 };
 
 void initrwlock(struct rwlock *lock, char *name);

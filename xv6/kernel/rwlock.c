@@ -7,7 +7,9 @@
 #include "param.h"
 #include "proc.h"
 
-// Verify reader-writer lock invariants.
+#define RW_READER_BATCH_MAX 8
+
+// Verify lock invariants.
 // Caller must hold lock->lk.
 static void
 checkrwlock(struct rwlock *lock)
@@ -16,31 +18,86 @@ checkrwlock(struct rwlock *lock)
     panic("rwlock: negative readers");
 
   if (lock->writer != 0 && lock->writer != 1)
-    panic("rwlock: invalid writer state");
+    panic("rwlock: invalid writer");
 
   if (lock->writer && lock->readers != 0)
-    panic("rwlock: reader writer overlap");
+    panic("rwlock: overlap");
 
-  if (lock->waiting_writers < 0)
-    panic("rwlock: negative waiting writers");
+  if (lock->waiting_readers < 0 ||
+      lock->waiting_writers < 0)
+    panic("rwlock: negative waiters");
 
-  // A writer must have a valid owner.
   if (lock->writer && lock->writer_pid <= 0)
-    panic("rwlock: invalid writer owner");
+    panic("rwlock: invalid owner");
 
-  // An inactive writer must not retain ownership.
   if (!lock->writer && lock->writer_pid != 0)
-    panic("rwlock: stale writer owner");
+    panic("rwlock: stale owner");
 
-  // Outstanding tickets must match the number of
-  // waiting writers plus any active writer.
+  // Writer ticket accounting.
   if ((uint)lock->waiting_writers +
       (uint)lock->writer !=
       lock->next_ticket - lock->serving_ticket)
-    panic("rwlock: ticket count mismatch");
+    panic("rwlock: writer tickets");
+
+  // Waiting-reader ticket accounting.
+  if ((uint)lock->waiting_readers !=
+      lock->next_reader_ticket -
+      lock->serving_reader_ticket)
+    panic("rwlock: reader tickets");
+
+  if (lock->reader_phase != 0 &&
+      lock->reader_phase != 1)
+    panic("rwlock: invalid phase");
+
+  if (lock->reader_quota > RW_READER_BATCH_MAX)
+    panic("rwlock: invalid quota");
+
+  if (!lock->reader_phase &&
+      lock->reader_quota != 0)
+    panic("rwlock: inactive quota");
+
+  if (lock->reader_phase &&
+      lock->reader_quota == 0)
+    panic("rwlock: empty phase");
+
+  if (lock->reader_phase &&
+      lock->waiting_readers <
+      (int)lock->reader_quota)
+    panic("rwlock: quota exceeds waiters");
+
+  if (lock->reader_phase && lock->writer)
+    panic("rwlock: writer during phase");
 }
 
-// Initialize the reader-writer lock.
+// Close the current reader batch.
+// Caller holds lock->lk.
+static void
+close_reader_phase(struct rwlock *lock)
+{
+  lock->reader_phase = 0;
+  lock->reader_quota = 0;
+}
+
+// Open a bounded batch of waiting readers.
+// Caller holds lock->lk.
+static void
+open_reader_phase(struct rwlock *lock)
+{
+  if (lock->waiting_readers == 0) {
+    close_reader_phase(lock);
+    return;
+  }
+
+  lock->reader_phase = 1;
+
+  lock->reader_quota =
+      (uint)lock->waiting_readers;
+
+  if (lock->reader_quota > RW_READER_BATCH_MAX)
+    lock->reader_quota = RW_READER_BATCH_MAX;
+}
+
+// Initialize the lock.
 void
 initrwlock(struct rwlock *lock, char *name)
 {
@@ -49,25 +106,91 @@ initrwlock(struct rwlock *lock, char *name)
   lock->readers = 0;
   lock->writer = 0;
   lock->writer_pid = 0;
+
+  lock->waiting_readers = 0;
   lock->waiting_writers = 0;
 
   lock->next_ticket = 0;
   lock->serving_ticket = 0;
 
+  lock->next_reader_ticket = 0;
+  lock->serving_reader_ticket = 0;
+
+  lock->reader_phase = 0;
+  lock->reader_quota = 0;
+
   lock->name = name;
 }
 
 // Acquire shared read access.
-// Multiple readers may hold the lock simultaneously.
-//
-// Writer preference:
-// New readers wait if any writer is waiting.
 void
 acquireread(struct rwlock *lock)
 {
   acquire(&lock->lk);
 
-  while (lock->writer || lock->waiting_writers > 0) {
+  // Fast path:
+  // No writer active or waiting, and no queued readers
+  // that must be served first.
+  if (!lock->writer &&
+      lock->waiting_writers == 0 &&
+      lock->waiting_readers == 0 &&
+      !lock->reader_phase) {
+
+    lock->readers++;
+
+    checkrwlock(lock);
+    release(&lock->lk);
+    return;
+  }
+
+  // Join the FIFO waiting-reader queue.
+  uint my_ticket = lock->next_reader_ticket++;
+  lock->waiting_readers++;
+
+  checkrwlock(lock);
+
+  for (;;) {
+    // Only the oldest waiting reader can claim
+    // the next reader admission slot.
+    int my_turn =
+        (my_ticket == lock->serving_reader_ticket);
+
+    // Normal admission when no writers are waiting.
+    int normal_admission =
+        !lock->writer &&
+        lock->waiting_writers == 0 &&
+        !lock->reader_phase;
+
+    // Admission through an existing bounded batch.
+    int batch_admission =
+        !lock->writer &&
+        lock->reader_phase &&
+        lock->reader_quota > 0;
+
+    if (my_turn &&
+        (normal_admission || batch_admission)) {
+
+      lock->waiting_readers--;
+      lock->serving_reader_ticket++;
+      lock->readers++;
+
+      if (batch_admission) {
+        lock->reader_quota--;
+
+        if (lock->reader_quota == 0)
+          close_reader_phase(lock);
+      }
+
+      checkrwlock(lock);
+
+      // The next queued reader or writer may now
+      // be eligible to proceed.
+      wakeup(lock);
+
+      release(&lock->lk);
+      return;
+    }
+
     sleep_prepare(lock);
     release(&lock->lk);
 
@@ -75,24 +198,9 @@ acquireread(struct rwlock *lock)
 
     acquire(&lock->lk);
   }
-
-  lock->readers++;
-
-  // Verify invariants after acquiring read access.
-  checkrwlock(lock);
-
-  //int active_readers = lock->readers;
-
-  release(&lock->lk);
-
-// Diagnostic output disabled for performance benchmarking.
-// if (active_readers > 1) {
-//   printk("[RWLOCK] Concurrent readers: %d\n",
-//          active_readers);
-// }
+}
 
 // Release shared read access.
-}
 void
 releaseread(struct rwlock *lock)
 {
@@ -103,10 +211,10 @@ releaseread(struct rwlock *lock)
 
   lock->readers--;
 
-  // Verify invariants after releasing read access.
   checkrwlock(lock);
 
-  // Wake waiting writers when the final reader exits.
+  // The last reader allows an eligible writer
+  // or another waiting reader to proceed.
   if (lock->readers == 0)
     wakeup(lock);
 
@@ -114,27 +222,20 @@ releaseread(struct rwlock *lock)
 }
 
 // Acquire exclusive write access.
-//
-// Writers receive FIFO tickets.
-// Readers cannot enter while writers are waiting.
 void
 acquirewrite(struct rwlock *lock)
 {
   acquire(&lock->lk);
 
-  // Assign a unique ticket to this writer.
+  // FIFO writer ticket.
   uint my_ticket = lock->next_ticket++;
   lock->waiting_writers++;
 
-  // Verify the updated waiting-writer state.
   checkrwlock(lock);
 
-  // Wait until:
-  // 1. No writer is active.
-  // 2. No readers are active.
-  // 3. This writer's ticket is being served.
   while (lock->writer ||
          lock->readers > 0 ||
+         lock->reader_phase ||
          my_ticket != lock->serving_ticket) {
 
     sleep_prepare(lock);
@@ -145,7 +246,6 @@ acquirewrite(struct rwlock *lock)
     acquire(&lock->lk);
   }
 
-  // Defensive check for exclusive access.
   if (lock->writer || lock->readers != 0)
     panic("rwlock: writer overlap");
 
@@ -154,7 +254,6 @@ acquirewrite(struct rwlock *lock)
   lock->writer = 1;
   lock->writer_pid = myproc()->pid;
 
-  // Verify invariants after acquiring write access.
   checkrwlock(lock);
 
   release(&lock->lk);
@@ -166,28 +265,31 @@ releasewrite(struct rwlock *lock)
 {
   acquire(&lock->lk);
 
-  // Ensure the current process owns the writer lock.
-  if (lock->writer == 0 ||
+  if (!lock->writer ||
       lock->writer_pid != myproc()->pid)
     panic("releasewrite");
 
-  // Release exclusive ownership.
   lock->writer = 0;
   lock->writer_pid = 0;
 
-  // Allow the next writer in FIFO order to proceed.
+  // Advance FIFO writer queue.
   lock->serving_ticket++;
 
-  // Verify invariants after releasing write access.
+  // Give a bounded group of waiting readers
+  // an opportunity before the next writer.
+  if (lock->waiting_readers > 0)
+    open_reader_phase(lock);
+  else
+    close_reader_phase(lock);
+
   checkrwlock(lock);
 
-  // Wake waiting readers and writers.
   wakeup(lock);
 
   release(&lock->lk);
 }
 
-// Check whether the current process owns the writer lock.
+// Check exclusive ownership.
 int
 holdingwrite(struct rwlock *lock)
 {
@@ -196,7 +298,7 @@ holdingwrite(struct rwlock *lock)
   acquire(&lock->lk);
 
   r = lock->writer &&
-      (lock->writer_pid == myproc()->pid);
+      lock->writer_pid == myproc()->pid;
 
   release(&lock->lk);
 
