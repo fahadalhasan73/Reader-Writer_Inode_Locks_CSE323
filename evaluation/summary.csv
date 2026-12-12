@@ -1,3 +1,4 @@
 policy_id,policy_name,branch,read_score,write_score,mixed_score,responsiveness_score,total_score
 baseline,Original xv6,eval-baseline,15.00,10.00,17.50,7.50,50.00
 policy_01,Current Reader-Writer Inode Lock,feature/rw-inode-lock,14.26,11.59,17.48,9.77,53.10
+policy_02,Bounded FIFO Reader Batching,policy/02-adaptive-batching,12.84,11.05,14.84,9.27,48.00
