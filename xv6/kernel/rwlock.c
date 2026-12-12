@@ -81,19 +81,18 @@ acquireread(struct rwlock *lock)
   // Verify invariants after acquiring read access.
   checkrwlock(lock);
 
-  int active_readers = lock->readers;
+  //int active_readers = lock->readers;
 
   release(&lock->lk);
 
-  // Diagnostic output for correctness testing.
-  // Disable this before performance benchmarking.
-  if (active_readers > 1) {
-    printk("[RWLOCK] Concurrent readers: %d\n",
-           active_readers);
-  }
-}
+// Diagnostic output disabled for performance benchmarking.
+// if (active_readers > 1) {
+//   printk("[RWLOCK] Concurrent readers: %d\n",
+//          active_readers);
+// }
 
 // Release shared read access.
+}
 void
 releaseread(struct rwlock *lock)
 {
