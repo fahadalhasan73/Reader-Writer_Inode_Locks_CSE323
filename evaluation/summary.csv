@@ -3,3 +3,5 @@ baseline,Original xv6,eval-baseline,15.00,10.00,17.50,7.50,50.00
 policy_01,Current Reader-Writer Inode Lock,feature/rw-inode-lock,14.26,11.59,17.48,9.77,53.10
 policy_02,Bounded FIFO Reader Batching,policy/02-adaptive-batching,12.84,11.05,14.84,9.27,48.00
 policy_03,Phase-Fair Reader-Writer Lock,policy/03-phase-fair,12.30,9.98,15.07,8.33,45.68
+policy_04,Adaptive Writer-Aware Scheduling,policy/04-adaptive-writer-aware,12.58,11.92,17.99,10.61,53.11
+
