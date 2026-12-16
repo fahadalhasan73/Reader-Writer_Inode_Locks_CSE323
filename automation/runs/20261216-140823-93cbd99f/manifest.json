@@ -1,0 +1,93 @@
+{
+  "run_id": "20261216-140823-93cbd99f",
+  "base_commit": "883cb6f48d2d86a55705da5f553d8fc8a122a231",
+  "branch": "automation/gemini-optimizer",
+  "target": {
+    "source": "manual",
+    "score": "53.11",
+    "branch": "policy/04-adaptive-writer-aware",
+    "name": "Adaptive Writer-Aware Scheduling"
+  },
+  "models": {
+    "provider": "gemini",
+    "primary_model": "gemini-3.6-flash",
+    "fallback_models": [
+      "gemini-3.5-flash",
+      "gemini-3.8-flash",
+      "gemini-3.7-flash",
+      "gemini-3.1-flash-lite"
+    ],
+    "generation": {
+      "temperature": 0.4,
+      "max_output_tokens": 16384,
+      "response_mime_type": "application/json"
+    },
+    "connection": {
+      "timeout_seconds": 180
+    },
+    "health_check": {
+      "timeout_seconds": 60,
+      "max_output_tokens": 512
+    },
+    "retry": {
+      "max_attempts": 3,
+      "initial_delay_seconds": 5,
+      "backoff_multiplier": 2,
+      "max_delay_seconds": 60
+    },
+    "fallback_on": [
+      404,
+      429,
+      500,
+      502,
+      503,
+      504
+    ]
+  },
+  "settings": {
+    "project": {
+      "name": "Reader-Writer Inode Lock Optimizer",
+      "branch": "automation/gemini-optimizer",
+      "reference_branch": "policy/04-adaptive-writer-aware"
+    },
+    "optimization": {
+      "max_iterations": 10,
+      "stop_on_improvement": true,
+      "minimum_score_gain": 0.0,
+      "archive_failed_policies": true,
+      "reject_duplicate_policies": true,
+      "require_confirmation": true,
+      "review_before_execution": false
+    },
+    "benchmark": {
+      "runs_per_policy": 3,
+      "timeout_seconds": 900,
+      "summary_file": "evaluation/summary.csv",
+      "baseline_log": "evaluation/benchmarks/baseline.log",
+      "evaluation_script": "evaluation/evaluate.py"
+    },
+    "validation": {
+      "require_successful_build": true,
+      "require_correctness_tests": true,
+      "require_benchmark_completion": true,
+      "tests": [
+        "rwtest::^RWTEST: ALL TESTS PASSED$",
+        "usertests::^ALL TESTS PASSED$"
+      ],
+      "dedicated_test_verified": true
+    },
+    "report": {
+      "enabled": true,
+      "output_directory": "automation/runs",
+      "include_policy_rationale": true,
+      "include_benchmark_results": true,
+      "include_failed_attempts": true
+    },
+    "git": {
+      "auto_commit": false,
+      "auto_push": false
+    }
+  },
+  "iterations": 5,
+  "historical_policy_count": 2
+}

@@ -1,0 +1,18 @@
+{
+  "name": "Adaptive Writer-Aware Scheduling Inode Reader-Writer Lock",
+  "rationale": "Implements adaptive writer-aware scheduling for xv6 inode reader-writer locks. Writers use FIFO ticket queues to guarantee fairness and avoid writer starvation. Reader cohorts are admitted between consecutive writer bursts (up to a maximum burst limit), avoiding both reader starvation and excessive latency spikes. Fast paths are provided for uncontended readers, and proper sleep-wake synchronization prevents lost wakeups or deadlocks.",
+  "model": "gemini-3.6-flash",
+  "hash": "9383286f157255e6d46f671dac959fa6276539bfb5a340ab8e4b7e4e44735c2c",
+  "status": "rejected",
+  "run_id": "20261216-130421-16a665c0",
+  "iteration": 1,
+  "archive_path": "automation/runs/20261216-130421-16a665c0/attempt-001",
+  "parent": {
+    "source": "manual",
+    "score": "53.11",
+    "branch": "policy/04-adaptive-writer-aware",
+    "name": "Adaptive Writer-Aware Scheduling"
+  },
+  "reason": "Below acceptance threshold",
+  "score": "52.82"
+}

@@ -2,5 +2,3 @@ __pycache__/
 *.pyc
 registry/.optimizer.lock
 
-# Local dry-run reports
-dry-runs/

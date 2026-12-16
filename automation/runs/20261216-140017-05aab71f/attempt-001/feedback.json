@@ -1,0 +1,24 @@
+{
+  "name": "Dynamic Reader-Cohort Handoff with Adaptive Quota",
+  "rationale": "Balances concurrent reader scalability with writer responsiveness by using ticket-based FIFO ordering for writers and dynamically sized reader cohort admission.",
+  "model": "gemini-3.6-flash",
+  "hash": "34c8cbb258f6e4cb511a955dc26c3d50e53fb464653380a99b49fb04b8ab54af",
+  "status": "rejected",
+  "run_id": "20261216-140017-05aab71f",
+  "iteration": 1,
+  "archive_path": "automation/runs/20261216-140017-05aab71f/attempt-001",
+  "parent": {
+    "source": "manual",
+    "score": "53.11",
+    "branch": "policy/04-adaptive-writer-aware",
+    "name": "Adaptive Writer-Aware Scheduling"
+  },
+  "algorithm_family": "Dynamic Reader-Cohort Handoff",
+  "functional_changes": "Implements adaptive dynamic cohort sizing for waiting readers during writer releases, combined with strict FIFO writer tickets and reader ticket cutoff boundary checks.",
+  "optimization_targets": "Reader throughput under moderate reader-writer contention, mixed workload latency, and writer starvation prevention.",
+  "expected_improvements": "Eliminates reader and writer starvation, reduces writer turnaround time in mixed workloads, and improves throughput stability.",
+  "correctness_argument": "Mutual exclusion between readers and writers is strictly enforced by condition checks on active writers and readers. FIFO writer tickets prevent writer starvation, while cohort cutoff snapshots prevent reader starvation without allowing unbounded reader barging.",
+  "potential_tradeoffs": "Slight overhead of ticket management and cohort snapshot tracking under purely uncontended single-reader scenarios.",
+  "normalized_hash": "fdc32c60d62e4a0d01f6d74bc468341f35b135aa493423dce6ae444c6cb385b6",
+  "reason": "Interrupted or not yet evaluated"
+}

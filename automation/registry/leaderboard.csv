@@ -1,0 +1,9 @@
+name,score,status,source
+Phase-Swapped Cohort Alternation Lock,58.96,accepted,automation/runs/20261216-140823-93cbd99f/attempt-001
+Adaptive Writer-Aware Scheduling,53.11,manual,policy/04-adaptive-writer-aware
+Current Reader-Writer Inode Lock,53.10,manual,feature/rw-inode-lock
+Adaptive Writer-Aware Scheduling Inode Reader-Writer Lock,52.82,rejected,automation/runs/20261216-130421-16a665c0/attempt-001
+Original xv6,50.00,manual,eval-baseline
+Bounded FIFO Reader Batching,48.00,manual,policy/02-adaptive-batching
+Phase-Fair Reader-Writer Lock,45.68,manual,policy/03-phase-fair
+Dynamic Reader-Cohort Handoff with Adaptive Quota,,rejected,automation/runs/20261216-140017-05aab71f/attempt-001

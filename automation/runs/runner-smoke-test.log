@@ -1,0 +1,31 @@
+qemu-system-riscv64 -machine virt -bios none -kernel kernel/kernel -m 128M -smp 3 -nographic -global virtio-mmio.force-legacy=false -drive file=fs.img,if=none,format=raw,id=x0 -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+
+xv6 kernel is booting
+
+hart 1 starting
+hart 2 starting
+init: starting sh
+$ rwtest
+========================================
+ READER-WRITER INODE LOCK CORRECTNESS
+========================================
+
+=== Concurrent Reader Test ===
+RWTEST: CONCURRENT READERS PASSED
+
+=== Exclusive Writer Test ===
+RWTEST: EXCLUSIVE WRITERS PASSED
+
+=== Mixed Reader-Writer Test ===
+RWTEST: MIXED WORKLOAD PASSED
+
+=== Writer Progress Test ===
+Writer operation completed in 5 ticks
+Readers reaped before writer: 0/5
+RWTEST: WRITER PROGRESS PASSED
+
+========================================
+RWTEST: ALL TESTS PASSED
+========================================
+$ QEMU: Terminated
+

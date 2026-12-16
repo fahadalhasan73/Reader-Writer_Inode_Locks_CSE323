@@ -1,0 +1,48 @@
+qemu-system-riscv64 -machine virt -bios none -kernel kernel/kernel -m 128M -smp 3 -nographic -global virtio-mmio.force-legacy=false -drive file=fs.img,if=none,format=raw,id=x0 -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+
+xv6 kernel is booting
+
+hart 2 starting
+hart 1 starting
+init: starting sh
+$ rwbench
+BENCH_BEGIN
+BENCH,read_1,1,0,4000,108,0,0
+BENCH,read_2,2,0,8000,222,0,0
+BENCH,read_4,4,0,16000,484,0,0
+BENCH,read_8,8,0,32000,855,0,0
+BENCH,write_1,0,1,1200,112,0,1
+BENCH,write_2,0,2,2400,77,0,3
+BENCH,write_4,0,4,4800,155,0,28
+BENCH,mixed_2r1w,2,1,5400,153,0,6
+BENCH,mixed_4r2w,4,2,10800,328,0,57
+BENCH,mixed_6r2w,6,2,14400,421,0,234
+BENCH_END
+$ rwbench
+BENCH_BEGIN
+BENCH,read_1,1,0,4000,108,0,0
+BENCH,read_2,2,0,8000,225,0,0
+BENCH,read_4,4,0,16000,467,0,0
+BENCH,read_8,8,0,32000,1055,0,0
+BENCH,write_1,0,1,1200,153,0,1
+BENCH,write_2,0,2,2400,102,0,3
+BENCH,write_4,0,4,4800,231,0,52
+BENCH,mixed_2r1w,2,1,5400,224,0,11
+BENCH,mixed_4r2w,4,2,10800,343,0,102
+BENCH,mixed_6r2w,6,2,14400,467,0,220
+BENCH_END
+$ rwbench
+BENCH_BEGIN
+BENCH,read_1,1,0,4000,130,0,0
+BENCH,read_2,2,0,8000,258,0,0
+BENCH,read_4,4,0,16000,498,0,0
+BENCH,read_8,8,0,32000,1066,0,0
+BENCH,write_1,0,1,1200,157,0,1
+BENCH,write_2,0,2,2400,111,0,6
+BENCH,write_4,0,4,4800,199,0,53
+BENCH,mixed_2r1w,2,1,5400,193,0,15
+BENCH,mixed_4r2w,4,2,10800,323,0,110
+BENCH,mixed_6r2w,6,2,14400,427,0,233
+BENCH_END
+$ QEMU: Terminated
+

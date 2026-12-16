@@ -9,7 +9,7 @@ optimization:
   archive_failed_policies: true
   reject_duplicate_policies: true
   require_confirmation: true
-  review_before_execution: true
+  review_before_execution: false
 benchmark:
   runs_per_policy: 3
   timeout_seconds: 900

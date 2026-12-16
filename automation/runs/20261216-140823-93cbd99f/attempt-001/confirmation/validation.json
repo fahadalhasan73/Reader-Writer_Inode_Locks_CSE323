@@ -1,0 +1,293 @@
+{
+  "status": "passed",
+  "stage": "completed",
+  "build": {
+    "status": "passed"
+  },
+  "correctness": {
+    "status": "passed",
+    "tests": [
+      "rwtest",
+      "usertests"
+    ]
+  },
+  "benchmark": {
+    "status": "passed",
+    "expected_runs": 3,
+    "completed_runs": 3,
+    "cases_per_run": 10,
+    "operations_per_run": 99000,
+    "total_operations": 297000,
+    "total_errors": 0,
+    "runs": [
+      {
+        "run": 1,
+        "case_count": 10,
+        "total_operations": 99000,
+        "cases": {
+          "read_1": {
+            "readers": 1,
+            "writers": 0,
+            "operations": 4000,
+            "ticks": 111,
+            "errors": 0,
+            "worst_writer_ticks": 0
+          },
+          "read_2": {
+            "readers": 2,
+            "writers": 0,
+            "operations": 8000,
+            "ticks": 216,
+            "errors": 0,
+            "worst_writer_ticks": 0
+          },
+          "read_4": {
+            "readers": 4,
+            "writers": 0,
+            "operations": 16000,
+            "ticks": 424,
+            "errors": 0,
+            "worst_writer_ticks": 0
+          },
+          "read_8": {
+            "readers": 8,
+            "writers": 0,
+            "operations": 32000,
+            "ticks": 847,
+            "errors": 0,
+            "worst_writer_ticks": 0
+          },
+          "write_1": {
+            "readers": 0,
+            "writers": 1,
+            "operations": 1200,
+            "ticks": 112,
+            "errors": 0,
+            "worst_writer_ticks": 1
+          },
+          "write_2": {
+            "readers": 0,
+            "writers": 2,
+            "operations": 2400,
+            "ticks": 76,
+            "errors": 0,
+            "worst_writer_ticks": 3
+          },
+          "write_4": {
+            "readers": 0,
+            "writers": 4,
+            "operations": 4800,
+            "ticks": 170,
+            "errors": 0,
+            "worst_writer_ticks": 37
+          },
+          "mixed_2r1w": {
+            "readers": 2,
+            "writers": 1,
+            "operations": 5400,
+            "ticks": 159,
+            "errors": 0,
+            "worst_writer_ticks": 8
+          },
+          "mixed_4r2w": {
+            "readers": 4,
+            "writers": 2,
+            "operations": 10800,
+            "ticks": 313,
+            "errors": 0,
+            "worst_writer_ticks": 84
+          },
+          "mixed_6r2w": {
+            "readers": 6,
+            "writers": 2,
+            "operations": 14400,
+            "ticks": 437,
+            "errors": 0,
+            "worst_writer_ticks": 212
+          }
+        }
+      },
+      {
+        "run": 2,
+        "case_count": 10,
+        "total_operations": 99000,
+        "cases": {
+          "read_1": {
+            "readers": 1,
+            "writers": 0,
+            "operations": 4000,
+            "ticks": 107,
+            "errors": 0,
+            "worst_writer_ticks": 0
+          },
+          "read_2": {
+            "readers": 2,
+            "writers": 0,
+            "operations": 8000,
+            "ticks": 218,
+            "errors": 0,
+            "worst_writer_ticks": 0
+          },
+          "read_4": {
+            "readers": 4,
+            "writers": 0,
+            "operations": 16000,
+            "ticks": 435,
+            "errors": 0,
+            "worst_writer_ticks": 0
+          },
+          "read_8": {
+            "readers": 8,
+            "writers": 0,
+            "operations": 32000,
+            "ticks": 851,
+            "errors": 0,
+            "worst_writer_ticks": 0
+          },
+          "write_1": {
+            "readers": 0,
+            "writers": 1,
+            "operations": 1200,
+            "ticks": 112,
+            "errors": 0,
+            "worst_writer_ticks": 1
+          },
+          "write_2": {
+            "readers": 0,
+            "writers": 2,
+            "operations": 2400,
+            "ticks": 81,
+            "errors": 0,
+            "worst_writer_ticks": 4
+          },
+          "write_4": {
+            "readers": 0,
+            "writers": 4,
+            "operations": 4800,
+            "ticks": 171,
+            "errors": 0,
+            "worst_writer_ticks": 26
+          },
+          "mixed_2r1w": {
+            "readers": 2,
+            "writers": 1,
+            "operations": 5400,
+            "ticks": 154,
+            "errors": 0,
+            "worst_writer_ticks": 14
+          },
+          "mixed_4r2w": {
+            "readers": 4,
+            "writers": 2,
+            "operations": 10800,
+            "ticks": 339,
+            "errors": 0,
+            "worst_writer_ticks": 74
+          },
+          "mixed_6r2w": {
+            "readers": 6,
+            "writers": 2,
+            "operations": 14400,
+            "ticks": 415,
+            "errors": 0,
+            "worst_writer_ticks": 145
+          }
+        }
+      },
+      {
+        "run": 3,
+        "case_count": 10,
+        "total_operations": 99000,
+        "cases": {
+          "read_1": {
+            "readers": 1,
+            "writers": 0,
+            "operations": 4000,
+            "ticks": 106,
+            "errors": 0,
+            "worst_writer_ticks": 0
+          },
+          "read_2": {
+            "readers": 2,
+            "writers": 0,
+            "operations": 8000,
+            "ticks": 216,
+            "errors": 0,
+            "worst_writer_ticks": 0
+          },
+          "read_4": {
+            "readers": 4,
+            "writers": 0,
+            "operations": 16000,
+            "ticks": 424,
+            "errors": 0,
+            "worst_writer_ticks": 0
+          },
+          "read_8": {
+            "readers": 8,
+            "writers": 0,
+            "operations": 32000,
+            "ticks": 853,
+            "errors": 0,
+            "worst_writer_ticks": 0
+          },
+          "write_1": {
+            "readers": 0,
+            "writers": 1,
+            "operations": 1200,
+            "ticks": 111,
+            "errors": 0,
+            "worst_writer_ticks": 1
+          },
+          "write_2": {
+            "readers": 0,
+            "writers": 2,
+            "operations": 2400,
+            "ticks": 75,
+            "errors": 0,
+            "worst_writer_ticks": 3
+          },
+          "write_4": {
+            "readers": 0,
+            "writers": 4,
+            "operations": 4800,
+            "ticks": 178,
+            "errors": 0,
+            "worst_writer_ticks": 37
+          },
+          "mixed_2r1w": {
+            "readers": 2,
+            "writers": 1,
+            "operations": 5400,
+            "ticks": 155,
+            "errors": 0,
+            "worst_writer_ticks": 7
+          },
+          "mixed_4r2w": {
+            "readers": 4,
+            "writers": 2,
+            "operations": 10800,
+            "ticks": 313,
+            "errors": 0,
+            "worst_writer_ticks": 68
+          },
+          "mixed_6r2w": {
+            "readers": 6,
+            "writers": 2,
+            "operations": 14400,
+            "ticks": 435,
+            "errors": 0,
+            "worst_writer_ticks": 211
+          }
+        }
+      }
+    ]
+  },
+  "evaluation": {
+    "status": "passed",
+    "score": "62.45",
+    "baseline_runs": 3,
+    "results_file": "/home/fahadalhasan/CSE323/Reader-Writer_Inode_Locks_CSE323/automation/runs/20261216-140823-93cbd99f/attempt-001/confirmation/results.csv"
+  },
+  "duration_seconds": 1268.62
+}

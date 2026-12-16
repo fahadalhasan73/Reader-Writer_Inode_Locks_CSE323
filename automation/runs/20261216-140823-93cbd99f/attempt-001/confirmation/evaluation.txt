@@ -1,0 +1,24 @@
+EVALUATION RESULTS (original xv6 baseline = 50/100)
+Case                  Baseline ops/s   Modified ops/s    Speedup
+mixed_2r1w                 2443.44          3483.87      1.426x
+mixed_4r2w                 3552.63          3450.48      0.971x
+mixed_6r2w                 3103.45          3310.34      1.067x
+read_1                     3921.57          3738.32      0.953x
+read_2                     3960.40          3703.70      0.935x
+read_4                     4000.00          3773.58      0.943x
+read_8                     4097.31          3760.28      0.918x
+write_1                     600.00          1071.43      1.786x
+write_2                    1621.62          3157.89      1.947x
+write_4                    2711.86          2807.02      1.035x
+
+Criteria (ratio, weighted contribution):
+  read       0.937x   14.06 / 30
+  write      1.589x   15.89 / 20
+  mixed      1.155x   20.21 / 35
+  latency    1.639x   12.29 / 15
+
+MODIFIED PERFORMANCE SCORE: 62.45 / 100
+ORIGINAL BASELINE SCORE: 50.00 / 100 (by definition)
+Correctness is a separate mandatory gate; this score does not certify it.
+Writer responsiveness is a coarse proxy, not a starvation-freedom proof.
+Per-case results saved to: /home/fahadalhasan/CSE323/Reader-Writer_Inode_Locks_CSE323/automation/runs/20261216-140823-93cbd99f/attempt-001/confirmation/results.csv
