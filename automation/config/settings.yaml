@@ -1,0 +1,34 @@
+project:
+  name: Reader-Writer Inode Lock Optimizer
+  branch: automation/gemini-optimizer
+  reference_branch: policy/04-adaptive-writer-aware
+
+optimization:
+  max_iterations: 10
+  stop_on_improvement: true
+  minimum_score_gain: 0.0
+  archive_failed_policies: true
+  reject_duplicate_policies: true
+
+benchmark:
+  runs_per_policy: 3
+  timeout_seconds: 900
+  summary_file: evaluation/summary.csv
+  baseline_log: evaluation/benchmarks/baseline.log
+  evaluation_script: evaluation/evaluate.py
+
+validation:
+  require_successful_build: true
+  require_correctness_tests: true
+  require_benchmark_completion: true
+
+report:
+  enabled: true
+  output_directory: automation/runs
+  include_policy_rationale: true
+  include_benchmark_results: true
+  include_failed_attempts: true
+
+git:
+  auto_commit: false
+  auto_push: false

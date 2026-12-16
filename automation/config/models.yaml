@@ -1,0 +1,26 @@
+provider: gemini
+
+primary_model: gemini-3.6-flash
+
+fallback_models:
+  - gemini-3.8-flash
+  - gemini-3.7-flash
+  - gemini-3.5-flash
+  - gemini-3.1-flash-lite
+
+generation:
+  temperature: 0.4
+  max_output_tokens: 16384
+  response_mime_type: application/json
+
+retry:
+  max_attempts: 3
+  initial_delay_seconds: 5
+  backoff_multiplier: 2
+  max_delay_seconds: 60
+
+fallback_on:
+  - 404
+  - 429
+  - 500
+  - 503
