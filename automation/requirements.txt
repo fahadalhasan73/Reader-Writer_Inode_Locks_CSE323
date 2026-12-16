@@ -2,3 +2,4 @@ google-genai
 pexpect
 python-dotenv
 pyyaml
+httpx

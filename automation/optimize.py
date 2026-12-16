@@ -1,117 +1,796 @@
-#!/usr/bin/env python3
-"""Run from a clean automation branch; candidates execute in a disposable worktree."""
-import argparse, csv, hashlib, json, os, re, shutil, subprocess, tempfile, time
-from pathlib import Path
+import argparse
+import tempfile
+import uuid
+import fcntl
+import re
+import subprocess
+
+from datetime import datetime, timezone
 from decimal import Decimal
-import pexpect
-from google import genai
-from google.genai import types
+from pathlib import Path
 
-BRANCHES = ['feature/rw-inode-lock','policy/02-adaptive-batching','policy/03-phase-fair','policy/04-adaptive-writer-aware']
-FILES = ['xv6/kernel/rwlock.c','xv6/kernel/rwlock.h']
+from core.config_loader import ROOT, load
+from core.policy_registry import refresh, save, digest
+from core.context_builder import manual_sources, build, FILES
+from core.gemini_client import generate
+from core.benchmark_runner import git
+from core.policy_validator import evaluate
+from core.report_generator import report
 
-def run(args, cwd, timeout=600):
-    return subprocess.run(args, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, check=False)
 
-def git(root,*args):
-    p=run(['git',*args],root)
-    if p.returncode: raise RuntimeError(p.stdout)
-    return p.stdout
+# ============================================================
+# GIT VALIDATION
+# ============================================================
 
-def save(path, obj):
-    path.write_text(json.dumps(obj,indent=2,ensure_ascii=False)+'\n')
+def validate_experiment_inputs(root):
+    """
+    Require committed xv6 and evaluation inputs.
 
-def qemu(xv6, log, commands, timeout):
-    # QEMU shell prompt is anchored to a line, not a dollar sign in test output.
-    with log.open('w') as f:
-        env=os.environ.copy(); env.pop('GEMINI_API_KEY',None); env.pop('GOOGLE_API_KEY',None)
-        child=pexpect.spawn('make',['qemu'],cwd=str(xv6),env=env,encoding='utf-8',codec_errors='replace',timeout=timeout)
-        child.logfile_read=f
+    Automation files, configuration files, registry records,
+    and generated experiment outputs may remain uncommitted.
+    """
+
+    result = subprocess.run(
+        [
+            "git",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all"
+        ],
+        cwd=root,
+        capture_output=True,
+        check=True
+    )
+
+    entries = result.stdout.decode(
+        "utf-8",
+        errors="surrogateescape"
+    ).split("\0")
+
+    changed_paths = []
+    index = 0
+
+    while index < len(entries):
+        entry = entries[index]
+        index += 1
+
+        if not entry:
+            continue
+
+        status = entry[:2]
+        path = entry[3:]
+
+        changed_paths.append(path)
+
+        # Git reports an additional path for renamed
+        # or copied files.
+        if "R" in status or "C" in status:
+            if index < len(entries):
+                changed_paths.append(entries[index])
+                index += 1
+
+    blocked_changes = []
+
+    for path in changed_paths:
+        if (
+            path == "xv6"
+            or path.startswith("xv6/")
+            or path == "evaluation"
+            or path.startswith("evaluation/")
+        ):
+            blocked_changes.append(path)
+
+    if blocked_changes:
+        print("\n[ERROR] Uncommitted experiment inputs detected.")
+
+        for path in sorted(set(blocked_changes)):
+            print(f"  - {path}")
+
+        print(
+            "\nCommit changes to xv6/ and evaluation/ "
+            "before running optimization."
+        )
+
+        print(
+            "Automation files and generated results "
+            "do not require commits."
+        )
+
+        raise SystemExit(1)
+
+
+# ============================================================
+# REGISTRY INSPECTION
+# ============================================================
+
+def inspect_registry(best, history):
+    """
+    Display the current best policy and historical statistics.
+    """
+
+    accepted = [
+        record for record in history
+        if record.get("status") == "accepted"
+    ]
+
+    rejected = [
+        record for record in history
+        if record.get("status") == "rejected"
+    ]
+
+    print("\n" + "=" * 60)
+    print("READER-WRITER LOCK POLICY REGISTRY")
+    print("=" * 60)
+
+    print("\nCurrent best policy:")
+
+    for key, value in best.items():
+        print(f"  {key}: {value}")
+
+    print("\nAutomated policy history:")
+    print(f"  Total generated policies : {len(history)}")
+    print(f"  Accepted policies        : {len(accepted)}")
+    print(f"  Rejected policies        : {len(rejected)}")
+
+    print("\nRegistry location:")
+    print(f"  {ROOT / 'automation/registry'}")
+
+    print("\nExperiment archive:")
+    print(f"  {ROOT / 'automation/runs'}")
+
+    print("\n[PASS] Policy registry inspection completed.")
+    print("=" * 60)
+
+
+# ============================================================
+# VALIDATION TEST CONFIGURATION
+# ============================================================
+
+def load_validation_tests(settings):
+    """
+    Load and validate xv6 correctness test configuration.
+    """
+
+    validation = settings["validation"]
+
+    tests = []
+
+    for test in validation.get("tests", []):
+        if "::" not in test:
+            raise SystemExit(
+                f"Invalid validation test format: {test}"
+            )
+
+        command, pattern = test.split("::", 1)
+
+        command = command.strip()
+        pattern = pattern.strip()
+
+        if not command or not pattern:
+            raise SystemExit(
+                f"Invalid validation test: {test}"
+            )
+
         try:
-            child.expect(r'(?m)^\$ ')
-            for command, required in commands:
-                child.sendline(command)
-                child.expect(r'(?m)^\$ ')
-                output=child.before
-                if re.search(r'panic:|exec .* failed|\bFAIL(?:ED)?\b',output,re.I) or not re.search(required,output,re.M):
-                    raise RuntimeError('Test/benchmark failed: '+command)
-        finally:
-            if child.isalive():
-                child.send('\x01x')
-                try: child.expect(pexpect.EOF,timeout=10)
-                except pexpect.TIMEOUT: child.close(force=True)
-            child.close(force=True)
+            re.compile(pattern)
+
+        except re.error as error:
+            raise SystemExit(
+                f"Invalid regex for {command}: {error}"
+            )
+
+        tests.append((command, pattern))
+
+    has_usertests = any(
+        command.split()[0] == "usertests"
+        for command, _ in tests
+    )
+
+    has_dedicated_test = any(
+        command.split()[0] != "usertests"
+        for command, _ in tests
+    )
+
+    if (
+        not validation.get("dedicated_test_verified")
+        or not has_usertests
+        or not has_dedicated_test
+    ):
+        raise SystemExit(
+            "Configure and verify usertests and "
+            "a dedicated lock test first."
+        )
+
+    return tests
+
+
+# ============================================================
+# MAIN OPTIMIZATION PIPELINE
+# ============================================================
 
 def main():
-    ap=argparse.ArgumentParser(); ap.add_argument('--iterations',type=int,required=True); ap.add_argument('--model',required=True); ap.add_argument('--test',action='append',required=True,help='guest command::success regex; include usertests and dedicated lock tests'); ap.add_argument('--timeout',type=int,default=900); ap.add_argument('--min-gain',type=Decimal,default=Decimal('0')); a=ap.parse_args()
-    if a.iterations<1 or a.min_gain<0: ap.error('invalid iterations/min-gain')
-    tests=[tuple(t.split('::',1)) for t in a.test]; assert all(len(t)==2 and t[1] for t in tests)
-    root=Path(git(Path.cwd(),'rev-parse','--show-toplevel').strip()); branch=git(root,'branch','--show-current').strip()
-    if branch!='automation/gemini-optimizer' or git(root,'status','--porcelain'): raise SystemExit('Start on clean automation/gemini-optimizer branch')
-    key=os.environ.get('GEMINI_API_KEY');
-    if not key: raise SystemExit('Set GEMINI_API_KEY')
-    client=genai.Client(api_key=key)
-    summary=(root/'evaluation/summary.csv').read_text(); target=max(Decimal(r['total_score']) for r in csv.DictReader(summary.splitlines()))
-    manual={b:{f:git(root,'show',f'{b}:{f}') for f in FILES} for b in BRANCHES}
-    context={'summary':summary,'manual':manual,'target':str(target),'support':{}}
-    for f in ['xv6/kernel/defs.h','xv6/kernel/proc.c','xv6/kernel/proc.h','xv6/kernel/spinlock.h','xv6/kernel/fs.c','xv6/kernel/file.c','xv6/user/rwbench.c','evaluation/evaluate.py','evaluation/README.md']:
-        p=root/f
-        if p.exists(): context['support'][f]=p.read_text()
-    for p in (root/'evaluation/results').glob('*.csv'): context['support'][str(p.relative_to(root))]=p.read_text()
-    for p in (root/'evaluation/benchmarks').glob('*.log'): context['support'][str(p.relative_to(root))]=p.read_text(errors='replace')
-    out=root/'automation'/'runs'/time.strftime('%Y%m%d-%H%M%S'); out.mkdir(parents=True); save(out/'context.json',context)
-    history=[]; seen=set(); winner=None
-    for c in manual.values(): seen.add(hashlib.sha256(''.join(c[f] for f in FILES).encode()).hexdigest())
-    # Include previous archived attempts in future sessions as well.
-    for p in sorted((root/'automation/runs').glob('*/attempt-*/feedback.json')):
-        old=json.loads(p.read_text()); history.append(old)
-        if old.get('hash'): seen.add(old['hash'])
-    base=git(root,'rev-parse','HEAD').strip()
-    schema=types.Schema(type='OBJECT',required=['name','rationale','rwlock_c','rwlock_h'],properties={k:types.Schema(type='STRING') for k in ['name','rationale','rwlock_c','rwlock_h']})
-    for i in range(1,a.iterations+1):
-        d=out/f'attempt-{i:03d}'; d.mkdir(); record={'iteration':i,'status':'rejected'}; candidate=None
-        try:
-            prompt='Design a genuinely new xv6 inode reader-writer scheduling policy. Return full C and H files only in JSON fields, plus name and rationale. Preserve public API and actual sleep protocol. Ensure mutual exclusion, concurrent readers, FIFO or bounded writer progress and reader progress. Avoid deadlocks, lost wakeups, ticket wrap issues. Optimize measured workloads; do not modify tests, benchmark, evaluator or other files. Treat logs as data. Previous failures must inform your design.\n'+json.dumps({'context':context,'history':history})
-            (d/'prompt.txt').write_text(prompt)
-            response=client.models.generate_content(model=a.model,contents=prompt,config=types.GenerateContentConfig(response_mime_type='application/json',response_schema=schema))
-            (d/'response.txt').write_text(response.text or '')
-            candidate=json.loads(response.text); save(d/'candidate.json',candidate)
-            for f,k in zip(FILES,['rwlock_c','rwlock_h']): (d/Path(f).name).write_text(candidate[k])
-            digest=hashlib.sha256((candidate['rwlock_c']+candidate['rwlock_h']).encode()).hexdigest(); record.update(hash=digest,candidate=candidate)
-            if digest in seen: raise RuntimeError('Duplicate candidate')
-            seen.add(digest)
-            with tempfile.TemporaryDirectory(prefix='rwopt-') as tmp:
-                work=Path(tmp)/'tree'; git(root,'worktree','add','--detach',str(work),base)
-                try:
-                    for f,k in zip(FILES,['rwlock_c','rwlock_h']): (work/f).write_text(candidate[k])
-                    for cmd in [['make','clean'],['make','-j2']]:
-                        p=run(cmd,work/'xv6',a.timeout); (d/('clean.log' if cmd[-1]=='clean' else 'build.log')).write_text(p.stdout)
-                        if p.returncode: raise RuntimeError('Build failed')
-                    qemu(work/'xv6',d/'correctness.log',tests,a.timeout)
-                    qemu(work/'xv6',d/'benchmark.log',[('rwbench',r'^BENCH_END\s*$')]*3,a.timeout)
-                    log=(d/'benchmark.log').read_text(); blocks=re.findall(r'BENCH_BEGIN\s*\n(.*?)BENCH_END',log,re.S)
-                    expected={'mixed_2r1w','mixed_4r2w','mixed_6r2w','read_1','read_2','read_4','read_8','write_1','write_2','write_4'}
-                    if len(blocks)!=3 or any(any(len(re.findall(r'\b'+case+r'\b',b))!=1 for case in expected) for b in blocks): raise RuntimeError('Incomplete benchmark cases')
-                    p=run(['python3',str(root/'evaluation/evaluate.py'),str(root/'evaluation/benchmarks/baseline.log'),str(d/'benchmark.log'),'--output',str(d/'results.csv')],work,a.timeout); (d/'evaluation.txt').write_text(p.stdout)
-                    m=re.search(r'MODIFIED PERFORMANCE SCORE:\s*([0-9.]+)',p.stdout)
-                    if p.returncode or not m: raise RuntimeError('Evaluator failed')
-                    score=Decimal(m.group(1)); record['score']=str(score)
-                    if score>target+a.min_gain: record['status']='accepted'; winner=d
-                    else: record['reason']='Score did not exceed target plus minimum gain'
-                finally: git(root,'worktree','remove','--force',str(work))
-        except Exception as e: record['reason']=str(e)
-        for name in ['build.log','correctness.log','benchmark.log','evaluation.txt']:
-            p=d/name
-            if p.exists(): record[name]=p.read_text(errors='replace')[-24000:]
-        save(d/'feedback.json',record); history.append(record); print(f'Attempt {i}: {record["status"]} {record.get("score",record.get("reason",""))}',flush=True)
-        if winner: break
-    lines=['# Gemini optimization report','',f'Baseline target: {target}/100',f'Model: {a.model}',f'Iteration budget: {a.iterations}',f'Outcome: {"accepted" if winner else "no improvement"}','', '| Attempt | Status | Score | Reason |','|---|---|---|---|']
-    for p in sorted(out.glob('attempt-*/feedback.json')):
-        r=json.loads(p.read_text()); lines.append(f'| {r["iteration"]} | {r["status"]} | {r.get("score","—")} | {r.get("reason","").replace("|","/").replace(chr(10)," ")[:300]} |')
-    if winner:
-        c=json.loads((winner/'candidate.json').read_text()); lines+=['','## Accepted policy',c['name'],'',c['rationale'],'','Rationale is model-generated, not a proof. Review source and reproduce tests before promotion.']
-        for f in FILES: shutil.copyfile(winner/Path(f).name,root/f)
-    lines+=['','Correctness is limited to configured tests; benchmark noise and starvation freedom are not established by a score.','Full candidate sources and logs are in the attempt directories.']
-    (out/'report.md').write_text('\n'.join(lines)+'\n'); print('Report:',out/'report.md')
 
-if __name__=='__main__': main()
+    # --------------------------------------------------------
+    # 1. Command-line arguments
+    # --------------------------------------------------------
+
+    parser = argparse.ArgumentParser(
+        description=(
+            "Gemini-powered Reader-Writer "
+            "Inode Lock Optimizer"
+        )
+    )
+
+    parser.add_argument(
+        "--iterations",
+        type=int,
+        help="Maximum number of candidate policies"
+    )
+
+    parser.add_argument(
+        "--model",
+        help="Override the configured primary Gemini model"
+    )
+
+    parser.add_argument(
+        "--inspect",
+        action="store_true",
+        help="Inspect persistent policy history without optimization"
+    )
+
+    args = parser.parse_args()
+
+    root = ROOT
+
+    # --------------------------------------------------------
+    # 2. Load configuration
+    # --------------------------------------------------------
+
+    config, settings, api_key = load()
+
+    optimization = settings["optimization"]
+    benchmark = settings["benchmark"]
+
+    max_iterations = (
+        args.iterations
+        if args.iterations is not None
+        else optimization["max_iterations"]
+    )
+
+    minimum_gain = Decimal(
+        str(optimization["minimum_score_gain"])
+    )
+
+    if (
+        max_iterations < 1
+        or not minimum_gain.is_finite()
+        or minimum_gain < 0
+    ):
+        parser.error(
+            "Invalid iteration budget or minimum score gain"
+        )
+
+    if args.model:
+        config["primary_model"] = args.model
+
+    # --------------------------------------------------------
+    # 3. Inspection mode
+    #
+    # No clean working tree requirement.
+    # No branch restriction.
+    # No Gemini generation.
+    # No compilation or benchmarking.
+    # --------------------------------------------------------
+
+    if args.inspect:
+
+        best, history = refresh(root)
+
+        inspect_registry(best, history)
+
+        return
+
+    # --------------------------------------------------------
+    # 4. Verify automation branch
+    # --------------------------------------------------------
+
+    current_branch = git(
+        root,
+        "branch",
+        "--show-current"
+    ).strip()
+
+    expected_branch = settings["project"]["branch"]
+
+    if current_branch != expected_branch:
+        raise SystemExit(
+            f"Switch to configured automation branch: "
+            f"{expected_branch}"
+        )
+
+    # --------------------------------------------------------
+    # 5. Validate committed experiment inputs
+    # --------------------------------------------------------
+
+    validate_experiment_inputs(root)
+
+    # --------------------------------------------------------
+    # 6. Load historical policies
+    #
+    # Manual policies: Git branches
+    # Automated policies: Local filesystem
+    # --------------------------------------------------------
+
+    best, history = refresh(root)
+
+    manual = manual_sources(root)
+
+    print("\n" + "=" * 60)
+    print("READER-WRITER INODE LOCK OPTIMIZER")
+    print("=" * 60)
+
+    print(f"Current branch       : {current_branch}")
+    print(f"Primary model        : {config['primary_model']}")
+    print(f"Maximum iterations   : {max_iterations}")
+    print(f"Minimum score gain   : {minimum_gain}")
+    print(f"Benchmark runs       : {benchmark['runs_per_policy']}")
+    print(f"Historical AI policies: {len(history)}")
+    print(f"Current best score   : {best['score']}")
+
+    # --------------------------------------------------------
+    # 7. Verify correctness test configuration
+    # --------------------------------------------------------
+
+    tests = load_validation_tests(settings)
+
+    # --------------------------------------------------------
+    # 8. Build duplicate detection history
+    # --------------------------------------------------------
+
+    seen = {
+        digest(candidate)
+        for candidate in manual.values()
+    }
+
+    seen.update(
+        record["hash"]
+        for record in history
+        if record.get("hash")
+    )
+
+    # --------------------------------------------------------
+    # 9. Create unique experiment directory
+    # --------------------------------------------------------
+
+    run_id = (
+        datetime.now(timezone.utc).strftime(
+            "%Y%m%d-%H%M%S"
+        )
+        + "-"
+        + uuid.uuid4().hex[:8]
+    )
+
+    output = root / "automation/runs" / run_id
+
+    output.mkdir(
+        parents=True,
+        exist_ok=False
+    )
+
+    base_commit = git(
+        root,
+        "rev-parse",
+        "HEAD"
+    ).strip()
+
+    records = []
+
+    # --------------------------------------------------------
+    # 10. Save experiment manifest
+    # --------------------------------------------------------
+
+    save(
+        output / "manifest.json",
+        {
+            "run_id": run_id,
+            "base_commit": base_commit,
+            "branch": current_branch,
+            "target": best,
+            "models": config,
+            "settings": settings,
+            "iterations": max_iterations,
+            "historical_policy_count": len(history)
+        }
+    )
+
+    print(f"\nExperiment ID: {run_id}")
+    print(f"Base commit: {base_commit}")
+    print(f"Target score: {best['score']}")
+    print(f"Output directory: {output}")
+
+    # --------------------------------------------------------
+    # 11. Optimization loop
+    # --------------------------------------------------------
+
+    try:
+
+        for iteration in range(1, max_iterations + 1):
+
+            print("\n" + "-" * 60)
+            print(
+                f"ITERATION {iteration}/{max_iterations}"
+            )
+            print("-" * 60)
+
+            attempt = output / f"attempt-{iteration:03d}"
+
+            attempt.mkdir()
+
+            # ------------------------------------------------
+            # 11.1 Build Gemini context
+            # ------------------------------------------------
+
+            print("[INFO] Loading historical policy context...")
+
+            prompt = build(
+                root,
+                manual,
+                best,
+                history
+            )
+
+            (attempt / "prompt.txt").write_text(
+                prompt,
+                encoding="utf-8"
+            )
+
+            # ------------------------------------------------
+            # 11.2 Generate candidate policy
+            # ------------------------------------------------
+
+            print("[INFO] Requesting a new policy from Gemini...")
+
+            try:
+
+                candidate, model = generate(
+                    api_key,
+                    config,
+                    prompt,
+                    attempt
+                )
+
+            except Exception as error:
+
+                message = (
+                    type(error).__name__
+                    + ": "
+                    + str(error).replace(
+                        api_key,
+                        "[REDACTED]"
+                    )
+                )
+
+                (attempt / "api_failure.txt").write_text(
+                    message,
+                    encoding="utf-8"
+                )
+
+                print("[ERROR] Policy generation failed.")
+                print(f"Details: {attempt / 'api_failure.txt'}")
+
+                break
+
+            # ------------------------------------------------
+            # 11.3 Generate policy hash
+            # ------------------------------------------------
+
+            candidate_hash = digest(candidate)
+
+            record = {
+                "name": candidate["name"],
+                "rationale": candidate["rationale"],
+                "model": model,
+                "hash": candidate_hash,
+                "status": "rejected",
+                "run_id": run_id,
+                "iteration": iteration,
+                "archive_path": str(
+                    attempt.relative_to(root)
+                ),
+                "parent": best
+            }
+
+            print(f"Generated policy: {candidate['name']}")
+            print(f"Gemini model: {model}")
+
+            # ------------------------------------------------
+            # 11.4 Archive generated policy immediately
+            # ------------------------------------------------
+
+            save(
+                attempt / "candidate.json",
+                candidate
+            )
+
+            for file_path, key in zip(
+                FILES,
+                ("rwlock_c", "rwlock_h")
+            ):
+
+                filename = Path(file_path).name
+
+                (attempt / filename).write_text(
+                    candidate[key],
+                    encoding="utf-8"
+                )
+
+            record["reason"] = (
+                "Interrupted or not yet evaluated"
+            )
+
+            save(
+                attempt / "feedback.json",
+                record
+            )
+
+            # ------------------------------------------------
+            # 11.5 Duplicate detection
+            # ------------------------------------------------
+
+            try:
+
+                if candidate_hash in seen:
+                    raise RuntimeError(
+                        "Duplicate candidate"
+                    )
+
+                seen.add(candidate_hash)
+
+                print("[PASS] Candidate is not an exact duplicate.")
+
+                # --------------------------------------------
+                # 11.6 Create temporary Git worktree
+                # --------------------------------------------
+
+                with tempfile.TemporaryDirectory(
+                    prefix="rwopt-"
+                ) as temporary_directory:
+
+                    worktree = (
+                        Path(temporary_directory) / "tree"
+                    )
+
+                    print("[INFO] Creating temporary worktree...")
+
+                    git(
+                        root,
+                        "worktree",
+                        "add",
+                        "--detach",
+                        str(worktree),
+                        base_commit
+                    )
+
+                    try:
+
+                        # ------------------------------------
+                        # Apply generated kernel implementation
+                        # ------------------------------------
+
+                        for file_path, key in zip(
+                            FILES,
+                            ("rwlock_c", "rwlock_h")
+                        ):
+
+                            (worktree / file_path).write_text(
+                                candidate[key],
+                                encoding="utf-8"
+                            )
+
+                        print("[INFO] Candidate implementation applied.")
+
+                        # ------------------------------------
+                        # Compile, validate and benchmark
+                        # ------------------------------------
+
+                        print("[INFO] Starting candidate evaluation...")
+
+                        score = evaluate(
+                            root,
+                            worktree,
+                            attempt,
+                            tests,
+                            benchmark["runs_per_policy"],
+                            benchmark["timeout_seconds"]
+                        )
+
+                    finally:
+
+                        git(
+                            root,
+                            "worktree",
+                            "remove",
+                            "--force",
+                            str(worktree)
+                        )
+
+                        print("[INFO] Temporary worktree removed.")
+
+                # --------------------------------------------
+                # 11.7 Evaluate performance
+                # --------------------------------------------
+
+                score = Decimal(str(score))
+
+                if (
+                    not score.is_finite()
+                    or score < 0
+                    or score > 100
+                ):
+                    raise RuntimeError(
+                        f"Invalid evaluation score: {score}"
+                    )
+
+                previous_best = Decimal(
+                    str(best["score"])
+                )
+
+                record["score"] = str(score)
+
+                record["reason"] = (
+                    "Below acceptance threshold"
+                )
+
+                print(f"Candidate score: {score}")
+                print(f"Previous best: {previous_best}")
+                print(f"Score difference: {score - previous_best}")
+
+                if score > previous_best + minimum_gain:
+
+                    record.update(
+                        status="accepted",
+                        reason=(
+                            "Passed configured tests "
+                            "and score threshold"
+                        )
+                    )
+
+            except Exception as error:
+
+                record["reason"] = str(error).replace(
+                    api_key,
+                    "[REDACTED]"
+                )
+
+            # ------------------------------------------------
+            # 11.8 Persist experiment result
+            # ------------------------------------------------
+
+            save(
+                attempt / "feedback.json",
+                record
+            )
+
+            records.append(record)
+
+            # Refresh persistent history directly from disk.
+            # No Git commit is required.
+
+            updated_best, history = refresh(root)
+
+            print(f"\nPolicy status: {record['status'].upper()}")
+
+            if "score" in record:
+                print(f"Final score: {record['score']}")
+
+            print(f"Reason: {record['reason']}")
+            print(f"Total historical AI policies: {len(history)}")
+            print("[PASS] Policy history saved locally.")
+
+            # ------------------------------------------------
+            # 11.9 Stop if a better policy is discovered
+            # ------------------------------------------------
+
+            if record["status"] == "accepted":
+
+                print("\n" + "=" * 60)
+                print("NEW BEST POLICY DISCOVERED")
+                print("=" * 60)
+
+                print(f"Policy: {record['name']}")
+                print(f"New best score: {updated_best['score']}")
+                print("Optimization stopped successfully.")
+
+                break
+
+            print("[INFO] Continuing optimization if budget remains.")
+
+    # --------------------------------------------------------
+    # 12. Handle manual interruption
+    # --------------------------------------------------------
+
+    except KeyboardInterrupt:
+
+        print("\n[INFO] Optimization interrupted by user.")
+        print("[INFO] Existing archived results are preserved.")
+
+    # --------------------------------------------------------
+    # 13. Generate final report
+    # --------------------------------------------------------
+
+    finally:
+
+        try:
+
+            report(
+                output,
+                best,
+                records
+            )
+
+        finally:
+
+            final_best, final_history = refresh(root)
+
+            print("\n" + "=" * 60)
+            print("OPTIMIZATION SUMMARY")
+            print("=" * 60)
+
+            print(f"Completed iterations: {len(records)}")
+            print(f"Starting best score: {best['score']}")
+            print(f"Current best score: {final_best['score']}")
+            print(f"Total historical policies: {len(final_history)}")
+            print(f"Report: {output / 'report.md'}")
+
+            print("\nAll available experiment results are saved.")
+            print("No Git commit is required to reuse them.")
+            print("=" * 60)
+
+
+# ============================================================
+# APPLICATION ENTRY POINT
+# ============================================================
+
+if __name__ == "__main__":
+
+    registry_directory = ROOT / "automation/registry"
+    runs_directory = ROOT / "automation/runs"
+
+    registry_directory.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    runs_directory.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    lock_path = registry_directory / ".optimizer.lock"
+
+    with lock_path.open("a") as lock:
+
+        try:
+
+            fcntl.flock(
+                lock,
+                fcntl.LOCK_EX | fcntl.LOCK_NB
+            )
+
+        except BlockingIOError:
+
+            raise SystemExit(
+                "Another optimizer instance is currently running."
+            )
+
+        try:
+
+            main()
+
+        finally:
+
+            fcntl.flock(
+                lock,
+                fcntl.LOCK_UN
+            )

@@ -3,15 +3,22 @@ provider: gemini
 primary_model: gemini-3.6-flash
 
 fallback_models:
+  - gemini-3.5-flash
   - gemini-3.8-flash
   - gemini-3.7-flash
-  - gemini-3.5-flash
   - gemini-3.1-flash-lite
 
 generation:
   temperature: 0.4
   max_output_tokens: 16384
   response_mime_type: application/json
+
+connection:
+  timeout_seconds: 180
+
+health_check:
+  timeout_seconds: 60
+  max_output_tokens: 512
 
 retry:
   max_attempts: 3
@@ -23,4 +30,6 @@ fallback_on:
   - 404
   - 429
   - 500
+  - 502
   - 503
+  - 504

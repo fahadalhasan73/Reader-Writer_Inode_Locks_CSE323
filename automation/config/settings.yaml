@@ -1,3 +1,4 @@
+
 project:
   name: Reader-Writer Inode Lock Optimizer
   branch: automation/gemini-optimizer
@@ -21,6 +22,12 @@ validation:
   require_successful_build: true
   require_correctness_tests: true
   require_benchmark_completion: true
+
+  tests:
+    - 'rwtest::^RWTEST: ALL TESTS PASSED$'
+    - 'usertests::^ALL TESTS PASSED$'
+
+  dedicated_test_verified: true
 
 report:
   enabled: true

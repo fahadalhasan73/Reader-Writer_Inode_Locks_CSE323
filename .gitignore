@@ -9,3 +9,6 @@
 # Python cache
 __pycache__/
 *.pyc
+registry/.optimizer.lock
+# Windows download metadata
+*:Zone.Identifier
