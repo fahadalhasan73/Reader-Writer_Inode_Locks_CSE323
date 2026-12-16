@@ -14,7 +14,8 @@ from core.policy_registry import refresh, save, digest
 from core.context_builder import manual_sources, build, FILES
 from core.gemini_client import generate
 from core.benchmark_runner import git
-from core.policy_validator import evaluate
+from core.policy_validator import evaluate, performance
+from core.source_analyzer import normalized_digest, index_sources
 from core.report_generator import report
 
 
@@ -363,6 +364,8 @@ def main():
     # 9. Create unique experiment directory
     # --------------------------------------------------------
 
+    normalized_seen = index_sources(root, manual, history)
+
     run_id = (
         datetime.now(timezone.utc).strftime(
             "%Y%m%d-%H%M%S"
@@ -501,6 +504,9 @@ def main():
                 "parent": best
             }
 
+            record.update({k: candidate[k] for k in ('algorithm_family','functional_changes','optimization_targets','expected_improvements','correctness_argument','potential_tradeoffs')})
+            fingerprint = normalized_digest(candidate)
+            record['normalized_hash'] = fingerprint
             print(f"Generated policy: {candidate['name']}")
             print(f"Gemini model: {model}")
 
@@ -540,14 +546,17 @@ def main():
 
             try:
 
-                if candidate_hash in seen:
-                    raise RuntimeError(
-                        "Duplicate candidate"
-                    )
-
+                if fingerprint in normalized_seen or candidate_hash in seen:
+                    record.update(functional_novelty=False, equivalent_to=normalized_seen.get(fingerprint,'exact source hash'))
+                    raise RuntimeError('Duplicate candidate: '+record['equivalent_to'])
+                record['functional_novelty'] = 'unverified_token_difference'
                 seen.add(candidate_hash)
-
-                print("[PASS] Candidate is not an exact duplicate.")
+                normalized_seen[fingerprint] = record['archive_path']
+                print('[PASS] Candidate differs in normalized C tokens.')
+                if settings['optimization'].get('review_before_execution', True):
+                    print(f'Review source in {attempt} before execution.')
+                    if input('Type yes to compile and execute: ').strip().lower() != 'yes':
+                        raise RuntimeError('Candidate not approved for execution')
 
                 # --------------------------------------------
                 # 11.6 Create temporary Git worktree
@@ -605,6 +614,20 @@ def main():
                             benchmark["timeout_seconds"]
                         )
 
+                        record['initial_score'] = str(score)
+                        record['score'] = str(score)
+                        record['performance'] = performance(attempt)
+                        save(attempt / 'feedback.json', record)
+                        if score > Decimal(str(best['score'])) + minimum_gain and settings['optimization'].get('require_confirmation', True):
+                            print('[INFO] Running independent confirmation evaluation', flush=True)
+                            confirmation = attempt / 'confirmation'
+                            second = evaluate(root, worktree, confirmation, tests, benchmark['runs_per_policy'], benchmark['timeout_seconds'])
+                            record['confirmation_score'] = str(second)
+                            record['confirmation_performance'] = performance(confirmation)
+                            score = min(score, second)
+                            record["score"] = str(score)
+                            save(attempt / "feedback.json", record)
+
                     finally:
 
                         git(
@@ -639,7 +662,7 @@ def main():
                 record["score"] = str(score)
 
                 record["reason"] = (
-                    "Below acceptance threshold"
+                    "Below acceptance threshold (initial or confirmation)"
                 )
 
                 print(f"Candidate score: {score}")
