@@ -1,10 +1,13 @@
 project:
   name: Reader-Writer Inode Lock Optimizer
-  branch: automation/gemini-optimizer
+  branch: automation/gemini-optimizerUpdated
   reference_branch: policy/04-adaptive-writer-aware
 optimization:
   max_iterations: 10
-  stop_on_improvement: true
+  # Evaluate the entire requested iteration budget.
+  stop_on_improvement: false
+  # A failed Gemini generation consumes an attempt; try again next iteration.
+  continue_on_generation_failure: true
   minimum_score_gain: 0.0
   archive_failed_policies: true
   reject_duplicate_policies: true

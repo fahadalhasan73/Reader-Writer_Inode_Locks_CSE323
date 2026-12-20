@@ -6,7 +6,7 @@ import re
 import subprocess
 
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from core.config_loader import ROOT, load
@@ -206,6 +206,17 @@ def load_validation_tests(settings):
     return tests
 
 
+def checked_score(value):
+    """Reject invalid scores before any comparison or registry update."""
+    try:
+        score = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError) as error:
+        raise RuntimeError(f"Invalid evaluation score: {value!r}") from error
+    if not score.is_finite() or not 0 <= score <= 100:
+        raise RuntimeError(f"Invalid evaluation score: {value!r}")
+    return score
+
+
 # ============================================================
 # MAIN OPTIMIZATION PIPELINE
 # ============================================================
@@ -252,6 +263,14 @@ def main():
 
     optimization = settings["optimization"]
     benchmark = settings["benchmark"]
+    stop_on_improvement = optimization.get("stop_on_improvement", False)
+    continue_on_generation_failure = optimization.get(
+        "continue_on_generation_failure", True
+    )
+    if not isinstance(stop_on_improvement, bool) or not isinstance(
+        continue_on_generation_failure, bool
+    ):
+        parser.error("Optimization stop/continue settings must be YAML booleans")
 
     max_iterations = (
         args.iterations
@@ -324,6 +343,8 @@ def main():
     # --------------------------------------------------------
 
     best, history = refresh(root)
+    # Keep a distinct immutable-by-convention snapshot for this run's report.
+    starting_best = dict(best)
 
     manual = manual_sources(root)
 
@@ -334,6 +355,7 @@ def main():
     print(f"Current branch       : {current_branch}")
     print(f"Primary model        : {config['primary_model']}")
     print(f"Maximum iterations   : {max_iterations}")
+    print(f"Stop on improvement  : {stop_on_improvement}")
     print(f"Minimum score gain   : {minimum_gain}")
     print(f"Benchmark runs       : {benchmark['runs_per_policy']}")
     print(f"Historical AI policies: {len(history)}")
@@ -388,6 +410,18 @@ def main():
     ).strip()
 
     records = []
+    stop_reason = "iteration_budget_exhausted"
+    active_attempt = None
+    active_record = None
+    initial_history_count = len(history)
+
+    def checkpoint():
+        """Persist run-level progress without editing any earlier run."""
+        report(
+            output, starting_best, records,
+            final_best=best, planned_iterations=max_iterations,
+            stop_reason="running"
+        )
 
     # --------------------------------------------------------
     # 10. Save experiment manifest
@@ -399,7 +433,9 @@ def main():
             "run_id": run_id,
             "base_commit": base_commit,
             "branch": current_branch,
-            "target": best,
+            "target": starting_best,
+            "starting_best": starting_best,
+            "stop_on_improvement": stop_on_improvement,
             "models": config,
             "settings": settings,
             "iterations": max_iterations,
@@ -417,6 +453,7 @@ def main():
     # --------------------------------------------------------
 
     try:
+        checkpoint()
 
         for iteration in range(1, max_iterations + 1):
 
@@ -428,7 +465,21 @@ def main():
 
             attempt = output / f"attempt-{iteration:03d}"
 
+            # Freeze the exact acceptance target and parent for this attempt.
+            parent = dict(best)
+            target_score = checked_score(parent["score"])
+            threshold = target_score + minimum_gain
             attempt.mkdir()
+            active_record = None
+            active_attempt = attempt
+            print(f"Current best score: {target_score}")
+            print(f"Required score: strictly greater than {threshold}")
+            save(attempt / "target.json", {
+                "run_id": run_id, "iteration": iteration,
+                "parent": parent, "target_score": str(target_score),
+                "minimum_score_gain": str(minimum_gain),
+                "acceptance_threshold": str(threshold)
+            })
 
             # ------------------------------------------------
             # 11.1 Build Gemini context
@@ -439,8 +490,17 @@ def main():
             prompt = build(
                 root,
                 manual,
-                best,
-                history
+                parent,
+                history,
+                run_context={
+                    "run_id": run_id,
+                    "iteration": iteration,
+                    "planned_iterations": max_iterations,
+                    "starting_best": starting_best,
+                    "minimum_score_gain": str(minimum_gain),
+                    "acceptance_threshold": str(threshold),
+                    "previous_attempt": records[-1] if records else None,
+                }
             )
 
             (attempt / "prompt.txt").write_text(
@@ -479,10 +539,31 @@ def main():
                     encoding="utf-8"
                 )
 
+                # This is an attempted iteration, not a generated policy.
+                # Keep it separate from feedback.json (the policy registry).
+                failure = {
+                    "name": "No policy generated",
+                    "status": "generation_failed",
+                    "reason": message,
+                    "run_id": run_id,
+                    "iteration": iteration,
+                    "archive_path": str(attempt.relative_to(root)),
+                    "parent": parent,
+                    "target_score": str(target_score),
+                    "acceptance_threshold": str(threshold),
+                    "best_after": dict(best),
+                }
+                save(attempt / "generation_failure.json", failure)
+                records.append(failure)
+                active_attempt = None
                 print("[ERROR] Policy generation failed.")
                 print(f"Details: {attempt / 'api_failure.txt'}")
-
-                break
+                checkpoint()
+                if not continue_on_generation_failure:
+                    stop_reason = "generation_failure"
+                    break
+                print("[INFO] Continuing with the remaining iteration budget.")
+                continue
 
             # ------------------------------------------------
             # 11.3 Generate policy hash
@@ -501,8 +582,12 @@ def main():
                 "archive_path": str(
                     attempt.relative_to(root)
                 ),
-                "parent": best
+                "parent": parent,
+                "target_score": str(target_score),
+                "acceptance_threshold": str(threshold),
+                "evaluation_status": "not_evaluated",
             }
+            active_record = record
 
             record.update({k: candidate[k] for k in ('algorithm_family','functional_changes','optimization_targets','expected_improvements','correctness_argument','potential_tradeoffs')})
             fingerprint = normalized_digest(candidate)
@@ -548,6 +633,7 @@ def main():
 
                 if fingerprint in normalized_seen or candidate_hash in seen:
                     record.update(functional_novelty=False, equivalent_to=normalized_seen.get(fingerprint,'exact source hash'))
+                    record["evaluation_status"] = "duplicate"
                     raise RuntimeError('Duplicate candidate: '+record['equivalent_to'])
                 record['functional_novelty'] = 'unverified_token_difference'
                 seen.add(candidate_hash)
@@ -556,6 +642,7 @@ def main():
                 if settings['optimization'].get('review_before_execution', True):
                     print(f'Review source in {attempt} before execution.')
                     if input('Type yes to compile and execute: ').strip().lower() != 'yes':
+                        record["evaluation_status"] = "not_approved"
                         raise RuntimeError('Candidate not approved for execution')
 
                 # --------------------------------------------
@@ -570,6 +657,7 @@ def main():
                         Path(temporary_directory) / "tree"
                     )
 
+                    record["evaluation_status"] = "evaluating"
                     print("[INFO] Creating temporary worktree...")
 
                     git(
@@ -614,19 +702,29 @@ def main():
                             benchmark["timeout_seconds"]
                         )
 
-                        record['initial_score'] = str(score)
-                        record['score'] = str(score)
-                        record['performance'] = performance(attempt)
-                        save(attempt / 'feedback.json', record)
-                        if score > Decimal(str(best['score'])) + minimum_gain and settings['optimization'].get('require_confirmation', True):
+                        score = checked_score(score)
+                        record["initial_score"] = str(score)
+                        record["performance"] = performance(attempt)
+                        record["evaluation_status"] = "initial_passed"
+                        record["reason"] = "Initial evaluation passed; acceptance pending"
+                        save(attempt / "feedback.json", record)
+                        if score > threshold and optimization.get("require_confirmation", True):
+                            record["evaluation_status"] = "confirming"
+                            record["reason"] = "Confirmation pending"
+                            save(attempt / "feedback.json", record)
                             print('[INFO] Running independent confirmation evaluation', flush=True)
                             confirmation = attempt / 'confirmation'
-                            second = evaluate(root, worktree, confirmation, tests, benchmark['runs_per_policy'], benchmark['timeout_seconds'])
-                            record['confirmation_score'] = str(second)
-                            record['confirmation_performance'] = performance(confirmation)
+                            second = checked_score(evaluate(
+                                root, worktree, confirmation, tests,
+                                benchmark["runs_per_policy"], benchmark["timeout_seconds"]
+                            ))
+                            record["confirmation_score"] = str(second)
+                            record["confirmation_performance"] = performance(confirmation)
                             score = min(score, second)
-                            record["score"] = str(score)
+                            record["evaluation_status"] = "confirmed"
                             save(attempt / "feedback.json", record)
+                        else:
+                            record["evaluation_status"] = "initial_only"
 
                     finally:
 
@@ -644,22 +742,10 @@ def main():
                 # 11.7 Evaluate performance
                 # --------------------------------------------
 
-                score = Decimal(str(score))
-
-                if (
-                    not score.is_finite()
-                    or score < 0
-                    or score > 100
-                ):
-                    raise RuntimeError(
-                        f"Invalid evaluation score: {score}"
-                    )
-
-                previous_best = Decimal(
-                    str(best["score"])
-                )
-
+                score = checked_score(score)
+                previous_best = target_score
                 record["score"] = str(score)
+                record["score_difference"] = str(score - previous_best)
 
                 record["reason"] = (
                     "Below acceptance threshold (initial or confirmation)"
@@ -669,7 +755,7 @@ def main():
                 print(f"Previous best: {previous_best}")
                 print(f"Score difference: {score - previous_best}")
 
-                if score > previous_best + minimum_gain:
+                if score > threshold:
 
                     record.update(
                         status="accepted",
@@ -685,11 +771,18 @@ def main():
                     api_key,
                     "[REDACTED]"
                 )
+                if record["evaluation_status"] not in ("duplicate", "not_approved"):
+                    record["evaluation_status"] = "evaluation_failed"
+                # Keep any measured initial/confirmation scores, but never
+                # publish a partial or failed evaluation as a final score.
+                record.pop("score", None)
+                record.pop("score_difference", None)
 
             # ------------------------------------------------
             # 11.8 Persist experiment result
             # ------------------------------------------------
 
+            record["finalized"] = True
             save(
                 attempt / "feedback.json",
                 record
@@ -701,6 +794,16 @@ def main():
             # No Git commit is required.
 
             updated_best, history = refresh(root)
+            # Critical: use the actual registry winner for the next attempt.
+            # Never replace the best with a worse or failed candidate.
+            best = dict(updated_best)
+            record["best_after"] = dict(best)
+            save(attempt / "feedback.json", record)
+            # Refresh again so registry/history contain the complete record.
+            best, history = refresh(root)
+            active_attempt = None
+            active_record = None
+            checkpoint()
 
             print(f"\nPolicy status: {record['status'].upper()}")
 
@@ -712,7 +815,7 @@ def main():
             print("[PASS] Policy history saved locally.")
 
             # ------------------------------------------------
-            # 11.9 Stop if a better policy is discovered
+            # 11.9 Record improvement and continue unless configured to stop
             # ------------------------------------------------
 
             if record["status"] == "accepted":
@@ -722,53 +825,103 @@ def main():
                 print("=" * 60)
 
                 print(f"Policy: {record['name']}")
-                print(f"New best score: {updated_best['score']}")
-                print("Optimization stopped successfully.")
+                print(f"New best score: {best['score']}")
+                if stop_on_improvement:
+                    stop_reason = "stopped_on_improvement"
+                    print("Optimization stopped successfully (configured early stop).")
+                    break
+                if iteration < max_iterations:
+                    print("[INFO] New winner and its measured feedback will be sent to Gemini next.")
 
-                break
-
-            print("[INFO] Continuing optimization if budget remains.")
+            print(f"[INFO] Best score preserved: {best['score']}")
+            if iteration < max_iterations:
+                print("[INFO] Continuing optimization with the remaining iteration budget.")
 
     # --------------------------------------------------------
     # 12. Handle manual interruption
     # --------------------------------------------------------
 
     except KeyboardInterrupt:
-
+        stop_reason = "interrupted_by_user"
         print("\n[INFO] Optimization interrupted by user.")
         print("[INFO] Existing archived results are preserved.")
+    except BaseException:
+        stop_reason = "pipeline_error"
+        raise
 
     # --------------------------------------------------------
     # 13. Generate final report
     # --------------------------------------------------------
 
     finally:
-
-        try:
-
-            report(
-                output,
-                best,
-                records
+        # If interrupted during an attempt, retain its existing source and
+        # any measurements, but do not count it as successfully evaluated.
+        if active_attempt is not None:
+            completed = any(
+                item.get("archive_path") == str(active_attempt.relative_to(root))
+                for item in records
             )
+            if not completed:
+                # A finished feedback.json is authoritative even if the
+                # interruption occurred just before the run report was written.
+                if active_record is not None:
+                    if not active_record.get("finalized"):
+                        active_record["status"] = "rejected"
+                        active_record["evaluation_status"] = "interrupted"
+                        active_record["reason"] = stop_reason
+                        active_record.pop("score", None)
+                        active_record.pop("score_difference", None)
+                    # Never downgrade a completed acceptance on interruption.
+                    save(active_attempt / "feedback.json", active_record)
+                    records.append(active_record)
+                else:
+                    interrupted_record = {
+                        "name": "No policy generated",
+                        "status": "interrupted",
+                        "reason": stop_reason,
+                        "run_id": run_id,
+                        "iteration": iteration,
+                        "archive_path": str(active_attempt.relative_to(root)),
+                        "parent": parent,
+                        "target_score": str(target_score),
+                        "acceptance_threshold": str(threshold),
+                        "best_after": dict(best),
+                    }
+                    save(active_attempt / "interruption.json", interrupted_record)
+                    records.append(interrupted_record)
 
-        finally:
+        final_best, final_history = refresh(root)
+        # Complete trace metadata if interrupted between persistence and the
+        # usual registry refresh. Only the current attempt may be written.
+        if active_attempt is not None and records:
+            last = records[-1]
+            if last.get("archive_path") == str(active_attempt.relative_to(root)):
+                last["best_after"] = dict(final_best)
+                if active_record is not None:
+                    save(active_attempt / "feedback.json", last)
+                elif last.get("status") == "interrupted":
+                    save(active_attempt / "interruption.json", last)
+                final_best, final_history = refresh(root)
+        report(output, starting_best, records,
+               final_best=final_best, planned_iterations=max_iterations,
+               stop_reason=stop_reason)
 
-            final_best, final_history = refresh(root)
-
-            print("\n" + "=" * 60)
-            print("OPTIMIZATION SUMMARY")
-            print("=" * 60)
-
-            print(f"Completed iterations: {len(records)}")
-            print(f"Starting best score: {best['score']}")
-            print(f"Current best score: {final_best['score']}")
-            print(f"Total historical policies: {len(final_history)}")
-            print(f"Report: {output / 'report.md'}")
-
-            print("\nAll available experiment results are saved.")
-            print("No Git commit is required to reuse them.")
-            print("=" * 60)
+        print("\n" + "=" * 60)
+        print("OPTIMIZATION SUMMARY")
+        print("=" * 60)
+        print(f"Requested iterations: {max_iterations}")
+        print(f"Attempted iterations: {len(records)}")
+        print(f"Completed iterations: {sum(r.get('evaluation_status') != 'interrupted' and r.get('status') != 'interrupted' for r in records)}")
+        print(f"Generated policies this run: {len(final_history) - initial_history_count}")
+        print(f"Accepted this run: {sum(r['status'] == 'accepted' for r in records)}")
+        print(f"Starting best score: {starting_best['score']}")
+        print(f"Current best score: {final_best['score']}")
+        print(f"Total historical policies: {len(final_history)}")
+        print(f"Stop reason: {stop_reason}")
+        print(f"Report: {output / 'report.md'}")
+        print("\nAll available experiment results are saved.")
+        print("No Git commit is required to reuse them.")
+        print("=" * 60)
 
 
 # ============================================================
