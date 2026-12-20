@@ -396,6 +396,306 @@
           }
         ]
       }
+    },
+    {
+      "name": "Demand-Scaled Cohort Alternation Lock",
+      "rationale": "Enhances the phase-swapped cohort alternation mechanism by dynamically scaling the maximum consecutive writer burst limit based on waiting reader queue pressure. When reader queue length exceeds a high-pressure threshold, the writer burst limit is dynamically reduced from 2 to 1 turn to guarantee rapid reader cohort admission under heavy mixed contention, while preserving writer throughput when reader contention is light.",
+      "model": "gemini-3.6-flash",
+      "hash": "17c940ce32f4f779360fa2d66f74378de73e02dfc65400e99b56314c734a7c8c",
+      "status": "accepted",
+      "run_id": "20261216-191317-d9342f53",
+      "iteration": 1,
+      "archive_path": "automation/runs/20261216-191317-d9342f53/attempt-001",
+      "parent": {
+        "source": "ai",
+        "score": "58.96",
+        "archive_path": "automation/runs/20261216-140823-93cbd99f/attempt-001",
+        "name": "Phase-Swapped Cohort Alternation Lock"
+      },
+      "algorithm_family": "Demand-Scaled Phase-Swapped Cohort Alternation",
+      "functional_changes": "Dynamically scales the maximum consecutive writer burst limit between 1 and 2 based on the count of waiting readers during writer releases. When waiting readers exceed a pressure limit of 4, the writer burst limit scales down to 1 to reduce reader queuing delay.",
+      "optimization_targets": "Mixed workload reader latency, queue turnaround time under heavy reader-writer contention, and starvation prevention.",
+      "expected_improvements": "Reduces worst-case reader wait time during multi-writer contention without sacrificing writer throughput under normal contention levels.",
+      "correctness_argument": "Mutual exclusion is guaranteed because writers verify both zero active readers and an inactive reader phase before proceeding. Reader cohorts snapshot ticket counters upon phase opening, preventing unbounded barging while guaranteeing bounded progress.",
+      "potential_tradeoffs": "Dynamic boundary calculation introduces slight evaluation overhead during writer release under contention.",
+      "normalized_hash": "61ca9013a72bf86604da38999a00a06d6917d8f9d1190a9be633d7637506ab3a",
+      "reason": "Passed configured tests and score threshold",
+      "functional_novelty": "unverified_token_difference",
+      "initial_score": "61.53",
+      "score": "59.69",
+      "performance": {
+        "criteria": {
+          "read": {
+            "ratio": "0.943",
+            "points": "14.14",
+            "maximum": "30"
+          },
+          "write": {
+            "ratio": "1.641",
+            "points": "16.41",
+            "maximum": "20"
+          },
+          "mixed": {
+            "ratio": "1.140",
+            "points": "19.94",
+            "maximum": "35"
+          },
+          "latency": {
+            "ratio": "1.472",
+            "points": "11.04",
+            "maximum": "15"
+          }
+        },
+        "cases": [
+          {
+            "case": "mixed_2r1w",
+            "readers": "2",
+            "writers": "1",
+            "baseline_ops_sec": "2443.44",
+            "modified_ops_sec": "3121.39",
+            "speedup": "1.2775",
+            "improvement_pct": "27.75",
+            "baseline_worst_writer_ticks": "19",
+            "modified_worst_writer_ticks": "11"
+          },
+          {
+            "case": "mixed_4r2w",
+            "readers": "4",
+            "writers": "2",
+            "baseline_ops_sec": "3552.63",
+            "modified_ops_sec": "3506.49",
+            "speedup": "0.987",
+            "improvement_pct": "-1.3",
+            "baseline_worst_writer_ticks": "137",
+            "modified_worst_writer_ticks": "70"
+          },
+          {
+            "case": "mixed_6r2w",
+            "readers": "6",
+            "writers": "2",
+            "baseline_ops_sec": "3103.45",
+            "modified_ops_sec": "3582.09",
+            "speedup": "1.1542",
+            "improvement_pct": "15.42",
+            "baseline_worst_writer_ticks": "180",
+            "modified_worst_writer_ticks": "224"
+          },
+          {
+            "case": "read_1",
+            "readers": "1",
+            "writers": "0",
+            "baseline_ops_sec": "3921.57",
+            "modified_ops_sec": "3773.58",
+            "speedup": "0.9623",
+            "improvement_pct": "-3.77",
+            "baseline_worst_writer_ticks": "0",
+            "modified_worst_writer_ticks": "0"
+          },
+          {
+            "case": "read_2",
+            "readers": "2",
+            "writers": "0",
+            "baseline_ops_sec": "3960.4",
+            "modified_ops_sec": "3720.93",
+            "speedup": "0.9395",
+            "improvement_pct": "-6.05",
+            "baseline_worst_writer_ticks": "0",
+            "modified_worst_writer_ticks": "0"
+          },
+          {
+            "case": "read_4",
+            "readers": "4",
+            "writers": "0",
+            "baseline_ops_sec": "4000.0",
+            "modified_ops_sec": "3782.51",
+            "speedup": "0.9456",
+            "improvement_pct": "-5.44",
+            "baseline_worst_writer_ticks": "0",
+            "modified_worst_writer_ticks": "0"
+          },
+          {
+            "case": "read_8",
+            "readers": "8",
+            "writers": "0",
+            "baseline_ops_sec": "4097.31",
+            "modified_ops_sec": "3782.51",
+            "speedup": "0.9232",
+            "improvement_pct": "-7.68",
+            "baseline_worst_writer_ticks": "0",
+            "modified_worst_writer_ticks": "0"
+          },
+          {
+            "case": "write_1",
+            "readers": "0",
+            "writers": "1",
+            "baseline_ops_sec": "600.0",
+            "modified_ops_sec": "1081.08",
+            "speedup": "1.8018",
+            "improvement_pct": "80.18",
+            "baseline_worst_writer_ticks": "1",
+            "modified_worst_writer_ticks": "1"
+          },
+          {
+            "case": "write_2",
+            "readers": "0",
+            "writers": "2",
+            "baseline_ops_sec": "1621.62",
+            "modified_ops_sec": "3243.24",
+            "speedup": "2.0",
+            "improvement_pct": "100.0",
+            "baseline_worst_writer_ticks": "7",
+            "modified_worst_writer_ticks": "2"
+          },
+          {
+            "case": "write_4",
+            "readers": "0",
+            "writers": "4",
+            "baseline_ops_sec": "2711.86",
+            "modified_ops_sec": "3037.97",
+            "speedup": "1.1203",
+            "improvement_pct": "12.03",
+            "baseline_worst_writer_ticks": "48",
+            "modified_worst_writer_ticks": "37"
+          }
+        ]
+      },
+      "confirmation_score": "59.69",
+      "confirmation_performance": {
+        "criteria": {
+          "read": {
+            "ratio": "0.931",
+            "points": "13.97",
+            "maximum": "30"
+          },
+          "write": {
+            "ratio": "1.504",
+            "points": "15.04",
+            "maximum": "20"
+          },
+          "mixed": {
+            "ratio": "1.083",
+            "points": "18.95",
+            "maximum": "35"
+          },
+          "latency": {
+            "ratio": "1.564",
+            "points": "11.73",
+            "maximum": "15"
+          }
+        },
+        "cases": [
+          {
+            "case": "mixed_2r1w",
+            "readers": "2",
+            "writers": "1",
+            "baseline_ops_sec": "2443.44",
+            "modified_ops_sec": "3233.53",
+            "speedup": "1.3234",
+            "improvement_pct": "32.34",
+            "baseline_worst_writer_ticks": "19",
+            "modified_worst_writer_ticks": "13"
+          },
+          {
+            "case": "mixed_4r2w",
+            "readers": "4",
+            "writers": "2",
+            "baseline_ops_sec": "3552.63",
+            "modified_ops_sec": "3233.53",
+            "speedup": "0.9102",
+            "improvement_pct": "-8.98",
+            "baseline_worst_writer_ticks": "137",
+            "modified_worst_writer_ticks": "80"
+          },
+          {
+            "case": "mixed_6r2w",
+            "readers": "6",
+            "writers": "2",
+            "baseline_ops_sec": "3103.45",
+            "modified_ops_sec": "3150.98",
+            "speedup": "1.0153",
+            "improvement_pct": "1.53",
+            "baseline_worst_writer_ticks": "180",
+            "modified_worst_writer_ticks": "115"
+          },
+          {
+            "case": "read_1",
+            "readers": "1",
+            "writers": "0",
+            "baseline_ops_sec": "3921.57",
+            "modified_ops_sec": "3703.7",
+            "speedup": "0.9444",
+            "improvement_pct": "-5.56",
+            "baseline_worst_writer_ticks": "0",
+            "modified_worst_writer_ticks": "0"
+          },
+          {
+            "case": "read_2",
+            "readers": "2",
+            "writers": "0",
+            "baseline_ops_sec": "3960.4",
+            "modified_ops_sec": "3686.64",
+            "speedup": "0.9309",
+            "improvement_pct": "-6.91",
+            "baseline_worst_writer_ticks": "0",
+            "modified_worst_writer_ticks": "0"
+          },
+          {
+            "case": "read_4",
+            "readers": "4",
+            "writers": "0",
+            "baseline_ops_sec": "4000.0",
+            "modified_ops_sec": "3738.32",
+            "speedup": "0.9346",
+            "improvement_pct": "-6.54",
+            "baseline_worst_writer_ticks": "0",
+            "modified_worst_writer_ticks": "0"
+          },
+          {
+            "case": "read_8",
+            "readers": "8",
+            "writers": "0",
+            "baseline_ops_sec": "4097.31",
+            "modified_ops_sec": "3751.47",
+            "speedup": "0.9156",
+            "improvement_pct": "-8.44",
+            "baseline_worst_writer_ticks": "0",
+            "modified_worst_writer_ticks": "0"
+          },
+          {
+            "case": "write_1",
+            "readers": "0",
+            "writers": "1",
+            "baseline_ops_sec": "600.0",
+            "modified_ops_sec": "1052.63",
+            "speedup": "1.7544",
+            "improvement_pct": "75.44",
+            "baseline_worst_writer_ticks": "1",
+            "modified_worst_writer_ticks": "1"
+          },
+          {
+            "case": "write_2",
+            "readers": "0",
+            "writers": "2",
+            "baseline_ops_sec": "1621.62",
+            "modified_ops_sec": "2857.14",
+            "speedup": "1.7619",
+            "improvement_pct": "76.19",
+            "baseline_worst_writer_ticks": "7",
+            "modified_worst_writer_ticks": "5"
+          },
+          {
+            "case": "write_4",
+            "readers": "0",
+            "writers": "4",
+            "baseline_ops_sec": "2711.86",
+            "modified_ops_sec": "2696.63",
+            "speedup": "0.9944",
+            "improvement_pct": "-0.56",
+            "baseline_worst_writer_ticks": "48",
+            "modified_worst_writer_ticks": "29"
+          }
+        ]
+      }
     }
   ]
 }

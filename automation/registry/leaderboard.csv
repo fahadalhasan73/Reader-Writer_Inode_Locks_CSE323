@@ -1,4 +1,5 @@
 name,score,status,source
+Demand-Scaled Cohort Alternation Lock,59.69,accepted,automation/runs/20261216-191317-d9342f53/attempt-001
 Phase-Swapped Cohort Alternation Lock,58.96,accepted,automation/runs/20261216-140823-93cbd99f/attempt-001
 Adaptive Writer-Aware Scheduling,53.11,manual,policy/04-adaptive-writer-aware
 Current Reader-Writer Inode Lock,53.10,manual,feature/rw-inode-lock
